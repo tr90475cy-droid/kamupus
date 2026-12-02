@@ -1,3 +1,4 @@
+
 import platform
 if platform.system() != 'Windows':
     import eventlet
@@ -598,13 +599,14 @@ def _smtp_send(msg):
     print('✓ [SMTP] message accepted by server', flush=True)
 
 RESEND_API_KEY = os.environ.get('RESEND_API_KEY', '').strip()
+RESEND_FROM = os.environ.get('RESEND_FROM', '').strip()
 
 
 def _send_via_resend(to_email, subject, html, plain):
-    """Send email over HTTPS (port 443) via Resend if RESEND_API_KEY is configured."""
+    """Send a single email via Resend HTTPS API (port 443). Returns (ok, error)."""
     if not RESEND_API_KEY:
         return False, 'RESEND_API_KEY not set'
-    from_addr = SMTP_FROM if '@' in SMTP_FROM else 'KAMUPUS <onboarding@resend.dev>'
+    from_addr = RESEND_FROM or (SMTP_FROM if '@' in SMTP_FROM else 'KAMUPUS <onboarding@resend.dev>')
     try:
         res = requests.post(
             'https://api.resend.com/emails',
@@ -622,7 +624,7 @@ def _send_via_resend(to_email, subject, html, plain):
             timeout=15,
         )
         if 200 <= res.status_code < 300:
-            print('✓ [RESEND] message accepted via HTTPS', flush=True)
+            print('✓ [RESEND] sent once via HTTPS', flush=True)
             return True, None
         err = f'Resend HTTP {res.status_code}: {res.text[:200]}'
         print(f'❌ [RESEND] {err}', flush=True)
