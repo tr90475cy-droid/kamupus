@@ -597,26 +597,73 @@ def _smtp_send(msg):
             server.send_message(msg)
     print('✓ [SMTP] message accepted by server', flush=True)
 
+RESEND_API_KEY = os.environ.get('RESEND_API_KEY', '').strip()
+
+
+def _send_via_resend(to_email, subject, html, plain):
+    """Send email over HTTPS (port 443) via Resend if RESEND_API_KEY is configured."""
+    if not RESEND_API_KEY:
+        return False, 'RESEND_API_KEY not set'
+    from_addr = SMTP_FROM if '@' in SMTP_FROM else 'KAMUPUS <onboarding@resend.dev>'
+    try:
+        res = requests.post(
+            'https://api.resend.com/emails',
+            headers={
+                'Authorization': f'Bearer {RESEND_API_KEY}',
+                'Content-Type': 'application/json',
+            },
+            json={
+                'from': from_addr,
+                'to': [to_email],
+                'subject': subject,
+                'html': html,
+                'text': plain,
+            },
+            timeout=15,
+        )
+        if 200 <= res.status_code < 300:
+            print('✓ [RESEND] message accepted via HTTPS', flush=True)
+            return True, None
+        err = f'Resend HTTP {res.status_code}: {res.text[:200]}'
+        print(f'❌ [RESEND] {err}', flush=True)
+        return False, err
+    except Exception as e:
+        err = f'{type(e).__name__}: {e}'
+        print(f'❌ [RESEND] {err}', flush=True)
+        return False, err
+
+
+def _deliver_message(to_email, subject, html, plain):
+    """Try HTTPS (Resend) if configured, otherwise use _smtp_send."""
+    if RESEND_API_KEY:
+        return _send_via_resend(to_email, subject, html, plain)
+
+    msg = MIMEMultipart('alternative')
+    msg['Subject'] = subject
+    msg['From'] = SMTP_FROM
+    msg['To'] = to_email
+    msg.attach(MIMEText(plain, 'plain'))
+    msg.attach(MIMEText(html, 'html'))
+    _smtp_send(msg)
+    return True, None
+
+
 def _send_password_reset_code_email(to_email, code):
     """Send a 6-digit password reset code. Returns (ok, error)."""
-    if not SMTP_HOST or not SMTP_USER:
+    if not RESEND_API_KEY and (not SMTP_HOST or not SMTP_USER):
         if IS_DEV:
-            print('\n' + '=' * 60)
-            print('PASSWORD RESET CODE (SMTP not configured — dev mode)')
-            print(f'  To:   {to_email}')
-            print(f'  Code: {code}')
-            print('=' * 60 + '\n')
+            print('\n' + '=' * 60, flush=True)
+            print('PASSWORD RESET CODE (SMTP not configured — dev mode)', flush=True)
+            print(f'  To:   {to_email}', flush=True)
+            print(f'  Code: {code}', flush=True)
+            print('=' * 60 + '\n', flush=True)
             return True, None
-        print('⚠ [RESET CODE EMAIL] SMTP not configured — cannot send reset code')
+        print('⚠ [RESET CODE EMAIL] SMTP/Resend not configured — cannot send reset code', flush=True)
         return False, 'SMTP not configured'
 
     try:
-        msg = MIMEMultipart('alternative')
-        msg['Subject'] = 'Your KAMUPUS password reset code'
-        msg['From'] = SMTP_FROM
-        msg['To'] = to_email
-
         minutes = PASSWORD_RESET_TOKEN_MINUTES
+        subject = 'Your KAMUPUS password reset code'
         plain = (
             f"Hi,\n\n"
             f"Your KAMUPUS password reset code is: {code}\n\n"
@@ -637,43 +684,29 @@ def _send_password_reset_code_email(to_email, code):
           </p>
         </div>"""
 
-        msg.attach(MIMEText(plain, 'plain'))
-        msg.attach(MIMEText(html, 'html'))
-
-        with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=20) as server:
-            if SMTP_USE_TLS:
-                server.starttls()
-            if SMTP_PASSWORD:
-                server.login(SMTP_USER, SMTP_PASSWORD)
-            server.send_message(msg)
-        return True, None
+        return _deliver_message(to_email, subject, html, plain)
 
     except Exception as e:
-        print(f'❌ [RESET CODE EMAIL] {type(e).__name__}: {e}')
+        print(f'❌ [RESET CODE EMAIL] {type(e).__name__}: {e}', flush=True)
         return False, str(e)
 
 
 def _send_password_reset_email(to_email, reset_url):
     """Return (ok, error)."""
-    if not SMTP_HOST or not SMTP_USER:
+    if not RESEND_API_KEY and (not SMTP_HOST or not SMTP_USER):
         if IS_DEV:
-            print('\n' + '=' * 60)
-            print('PASSWORD RESET (SMTP not configured — dev mode)')
-            print(f'  To:   {to_email}')
-            print(f'  Link: {reset_url}')
-            print('=' * 60 + '\n')
+            print('\n' + '=' * 60, flush=True)
+            print('PASSWORD RESET (SMTP not configured — dev mode)', flush=True)
+            print(f'  To:   {to_email}', flush=True)
+            print(f'  Link: {reset_url}', flush=True)
+            print('=' * 60 + '\n', flush=True)
             return True, None
-        print('⚠ [RESET EMAIL] SMTP not configured — cannot send reset email')
+        print('⚠ [RESET EMAIL] SMTP/Resend not configured — cannot send reset email', flush=True)
         return False, 'SMTP not configured'
 
     try:
-        msg = MIMEMultipart('alternative')
-        msg['Subject'] = 'Reset your KAMUPUS password'
-        msg['From']    = SMTP_FROM
-        msg['To']      = to_email
-
         minutes = PASSWORD_RESET_TOKEN_MINUTES
-
+        subject = 'Reset your KAMUPUS password'
         plain = (
             f"Hi,\n\n"
             f"Someone requested a password reset for this KAMUPUS account.\n"
@@ -703,19 +736,10 @@ def _send_password_reset_email(to_email, reset_url):
           </p>
         </div>"""
 
-        msg.attach(MIMEText(plain, 'plain'))
-        msg.attach(MIMEText(html,  'html'))
-
-        with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=20) as server:
-            if SMTP_USE_TLS:
-                server.starttls()
-            if SMTP_PASSWORD:
-                server.login(SMTP_USER, SMTP_PASSWORD)
-            server.send_message(msg)
-        return True, None
+        return _deliver_message(to_email, subject, html, plain)
 
     except Exception as e:
-        print(f'❌ [RESET EMAIL] {type(e).__name__}: {e}')
+        print(f'❌ [RESET EMAIL] {type(e).__name__}: {e}', flush=True)
         return False, str(e)
 
 # ─────────────────────────────────────────────
@@ -734,25 +758,20 @@ def _send_otp_email(to_email, otp):
     if not to_email:
         return False, 'Missing recipient email'
 
-    if not SMTP_HOST or not SMTP_USER:
+    if not RESEND_API_KEY and (not SMTP_HOST or not SMTP_USER):
         if IS_DEV:
-            print('\n' + '=' * 60)
-            print('SIGNUP OTP (SMTP not configured — dev mode)')
-            print(f'  To:  {to_email}')
-            print(f'  OTP: {otp}')
-            print('=' * 60 + '\n')
+            print('\n' + '=' * 60, flush=True)
+            print('SIGNUP OTP (SMTP not configured — dev mode)', flush=True)
+            print(f'  To:  {to_email}', flush=True)
+            print(f'  OTP: {otp}', flush=True)
+            print('=' * 60 + '\n', flush=True)
             return True, None
-        print('⚠ [OTP EMAIL] SMTP not configured — cannot send OTP')
+        print('⚠ [OTP EMAIL] SMTP/Resend not configured — cannot send OTP', flush=True)
         return False, 'SMTP not configured'
 
     try:
-        msg = MIMEMultipart('alternative')
-        msg['Subject'] = 'Your KAMUPUS verification code'
-        msg['From']    = SMTP_FROM
-        msg['To']      = to_email
-
         minutes = int(app.config.get('EMAIL_OTP_TTL_MINUTES', 10))
-
+        subject = 'Your KAMUPUS verification code'
         plain = (
             f"Hi,\n\n"
             f"Your KAMUPUS signup code is: {otp}\n\n"
@@ -773,55 +792,11 @@ def _send_otp_email(to_email, otp):
           </p>
         </div>"""
 
-        msg.attach(MIMEText(plain, 'plain'))
-        msg.attach(MIMEText(html,  'html'))
-
-        with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=20) as server:
-            if SMTP_USE_TLS:
-                server.starttls()
-            if SMTP_PASSWORD:
-                server.login(SMTP_USER, SMTP_PASSWORD)
-            server.send_message(msg)
-        return True, None
+        return _deliver_message(to_email, subject, html, plain)
 
     except Exception as e:
-        print(f'❌ [OTP EMAIL] {type(e).__name__}: {e}')
+        print(f'❌ [OTP EMAIL] {type(e).__name__}: {e}', flush=True)
         return False, str(e)
-
-def _create_and_send_otp(user):
-    """Create a fresh OTP for `user`, email it, return (ok, error)."""
-    if not user or not getattr(user, 'id', None) or not getattr(user, 'email', None):
-        return False, 'Invalid user or email'
-
-    raw = f'{secrets.randbelow(900000) + 100000}'    # 6 digits
-    h   = hashlib.sha256(raw.encode('utf-8')).hexdigest()
-    ttl = int(app.config.get('EMAIL_OTP_TTL_MINUTES', 10))
-
-    try:
-        _invalidate_user_otps(user.id)
-        db.session.add(EmailOTP(
-            user_id=user.id,
-            code_hash=h,
-            expires_at=datetime.utcnow() + timedelta(minutes=ttl),
-            requested_ip=client_ip(),
-        ))
-        db.session.commit()
-    except Exception as e:
-        db.session.rollback()
-        print(f'❌ [OTP DB] {type(e).__name__}: {e}')
-        return False, 'Could not generate verification code'
-
-    return _send_otp_email(user.email, raw)
-
-def _recent_otp_exists(user_id, seconds):
-    """True if a fresh OTP was already created for this user in the last `seconds` seconds."""
-    if not user_id:
-        return False
-    cutoff = datetime.utcnow() - timedelta(seconds=max(0, int(seconds)))
-    return EmailOTP.query.filter(
-        EmailOTP.user_id == user_id,
-        EmailOTP.created_at > cutoff,
-    ).first() is not None
 
 # ─────────────────────────────────────────────
 # ADMIN SECURITY
