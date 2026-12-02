@@ -574,6 +574,29 @@ def _notify(user_id, actor_id, type_, target_type=None, target_id=None, preview=
     except Exception as e:
         print(f'⚠ notify failed: {e}')
 
+def _smtp_send(msg):
+    """Send MIMEMultipart using SSL (port 465) or STARTTLS (port 587) with flushed logs."""
+    print(
+        f'📨 [SMTP] host={SMTP_HOST!r} port={SMTP_PORT} user={SMTP_USER!r} '
+        f'from={SMTP_FROM!r} tls={SMTP_USE_TLS} pass_len={len(SMTP_PASSWORD)}',
+        flush=True,
+    )
+    if SMTP_PORT == 465:
+        with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=20) as server:
+            if SMTP_PASSWORD:
+                server.login(SMTP_USER, SMTP_PASSWORD)
+            server.send_message(msg)
+    else:
+        with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=20) as server:
+            server.ehlo()
+            if SMTP_USE_TLS:
+                server.starttls()
+                server.ehlo()
+            if SMTP_PASSWORD:
+                server.login(SMTP_USER, SMTP_PASSWORD)
+            server.send_message(msg)
+    print('✓ [SMTP] message accepted by server', flush=True)
+
 def _send_password_reset_code_email(to_email, code):
     """Send a 6-digit password reset code. Returns (ok, error)."""
     if not SMTP_HOST or not SMTP_USER:
