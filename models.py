@@ -8,6 +8,8 @@ class User(db.Model):
     __tablename__ = 'users'
     id = db.Column(db.Integer, primary_key=True)
     full_name = db.Column(db.String(120), nullable=False)
+    nickname = db.Column(db.String(60), nullable=True)
+    school = db.Column(db.String(150), nullable=True)
     email = db.Column(db.String(120), unique=True, nullable=False, index=True)
     phone = db.Column(db.String(20))
     whatsapp_number = db.Column(db.String(20))
@@ -46,6 +48,7 @@ class StudentVerification(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='CASCADE'), unique=True, nullable=False)
     matric_no = db.Column(db.String(50), nullable=False, unique=True)
+    school = db.Column(db.String(150), nullable=True)
     faculty = db.Column(db.String(120), nullable=False)
     department = db.Column(db.String(120), nullable=False)
     level = db.Column(db.String(10), nullable=False)
@@ -430,8 +433,8 @@ class Notification(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True)
     actor_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
-    type = db.Column(db.String(30), nullable=False)  # video_like, video_comment, video_repost, follow, post_like, post_comment, weekly_digest
-    target_type = db.Column(db.String(20))  # video, post, user
+    type = db.Column(db.String(30), nullable=False)
+    target_type = db.Column(db.String(20))
     target_id = db.Column(db.Integer)
     preview = db.Column(db.String(200))
     read_at = db.Column(db.DateTime, nullable=True, index=True)
@@ -472,7 +475,7 @@ class UserReport(db.Model):
     reason = db.Column(db.String(200), nullable=False)
     context = db.Column(db.String(500))
     room_id = db.Column(db.Integer)
-    status = db.Column(db.String(20), default='pending', nullable=False, index=True)  # pending / reviewed / dismissed
+    status = db.Column(db.String(20), default='pending', nullable=False, index=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
 
 

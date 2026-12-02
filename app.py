@@ -1,4 +1,3 @@
-
 import platform
 if platform.system() != 'Windows':
     import eventlet
@@ -73,6 +72,20 @@ SMTP_FROM     = os.environ.get('SMTP_FROM', 'no-reply@kamupus.com')
 SMTP_USE_TLS  = os.environ.get('SMTP_USE_TLS', 'true').lower() == 'true'
 
 IS_DEV = os.environ.get('FLASK_ENV') == 'development'
+
+# Default university choices (custom school input is also supported)
+UNIVERSITIES = [
+    'Lead City University',
+    'University of Ibadan',
+    'University of Lagos',
+    'Obafemi Awolowo University',
+    'Covenant University',
+    'Babcock University',
+    'University of Nigeria, Nsukka',
+    'Ahmadu Bello University',
+    'Lagos State University',
+    'Federal University of Technology, Akure',
+]
 
 
 def _build_allowed_origins():
@@ -285,6 +298,29 @@ def _user_display_name(user):
         return 'Unknown'
     nick = (getattr(user, 'nickname', None) or '').strip()
     return nick or user.full_name
+
+def _resolve_school(user, verification=None):
+    """Return the user's school if set on User or StudentVerification."""
+    u_school = (getattr(user, 'school', None) or '').strip() if user else ''
+    if u_school:
+        return u_school
+    if verification is None and user is not None:
+        verification = getattr(user, 'verification', None)
+    return (getattr(verification, 'school', None) or '').strip() if verification else ''
+
+def _university_status_label(user):
+    """Human-readable university & verification status for profiles and APIs."""
+    if not user:
+        return 'Unverified'
+    if user.role == 'admin':
+        return 'Verified Campus Admin'
+    if user.verification_status == 'verified':
+        return 'Verified Student'
+    if user.verification_status == 'pending':
+        return 'Verification Pending'
+    if user.verification_status == 'rejected':
+        return 'Verification Declined'
+    return 'Unverified Student'
 
 def session_login_required(f):
     """Session-based login check."""
@@ -755,6 +791,41 @@ def _invalidate_user_otps(user_id):
         {'used_at': datetime.utcnow()}, synchronize_session=False
     )
 
+def _recent_otp_exists(user_id, seconds=60):
+    if not user_id:
+        return False
+    cutoff = datetime.utcnow() - timedelta(seconds=seconds)
+    return (
+        EmailOTP.query
+        .filter(EmailOTP.user_id == user_id, EmailOTP.created_at > cutoff)
+        .first()
+        is not None
+    )
+
+def _create_and_send_otp(user):
+    """Generate, hash, store a 6-digit signup OTP and send via Resend/SMTP."""
+    if not user or not user.email:
+        return False, 'Missing user email'
+    try:
+        raw_otp = f'{secrets.randbelow(900000) + 100000}'
+        code_hash = hashlib.sha256(raw_otp.encode('utf-8')).hexdigest()
+        minutes = int(app.config.get('EMAIL_OTP_TTL_MINUTES', 10))
+        expires_at = datetime.utcnow() + timedelta(minutes=minutes)
+
+        _invalidate_user_otps(user.id)
+        db.session.add(EmailOTP(
+            user_id=user.id,
+            code_hash=code_hash,
+            expires_at=expires_at,
+            requested_ip=client_ip(),
+        ))
+        db.session.commit()
+        return _send_otp_email(user.email, raw_otp)
+    except Exception as e:
+        db.session.rollback()
+        print(f'❌ [_create_and_send_otp] {type(e).__name__}: {e}', flush=True)
+        return False, f'{type(e).__name__}: {e}'
+
 def _send_otp_email(to_email, otp):
     """Send the signup verification code. Returns (ok, error)."""
     if not to_email:
@@ -942,6 +1013,7 @@ def signup():
     if request.method == 'POST':
         full_name = request.form.get('full_name', '').strip()
         nickname = request.form.get('nickname', '').strip()
+        school = (request.form.get('school') or request.form.get('university') or '').strip()[:150]
         email = request.form.get('email', '').strip().lower()
         phone = request.form.get('phone', '').strip()
         password = request.form.get('password', '')
@@ -956,7 +1028,7 @@ def signup():
 
         if errors:
             for e in errors: flash(e, 'error')
-            return render_template('signup.html', form=request.form)
+            return render_template('signup.html', form=request.form, universities=UNIVERSITIES)
 
         user = User(
             full_name=full_name,
@@ -969,6 +1041,8 @@ def signup():
         )
         if hasattr(user, 'nickname') and nickname:
             user.nickname = nickname[:60]
+        if hasattr(user, 'school') and school:
+            user.school = school
 
         db.session.add(user)
         db.session.commit()
@@ -984,7 +1058,7 @@ def signup():
 
         return redirect(url_for('verify_email'))
 
-    return render_template('signup.html', form={})
+    return render_template('signup.html', form={}, universities=UNIVERSITIES)
 
 
 @app.route('/verify-email', methods=['GET', 'POST'])
@@ -1009,7 +1083,7 @@ def verify_email():
                     flash('Could not send code right now. Please try again.', 'error')
             return render_template('verify_email.html', user=u)
 
-        code = (request.form.get('code') or '').strip()
+        code = (request.form.get('code') or request.form.get('otp') or '').strip()
         if not code:
             flash('Please enter the 6-digit verification code.', 'error')
             return render_template('verify_email.html', user=u)
@@ -1038,6 +1112,28 @@ def verify_email():
         return redirect(url_for('home'))
 
     return render_template('verify_email.html', user=u)
+
+
+@app.route('/send-otp', methods=['POST'])
+@app.route('/resend-otp', methods=['POST'])
+def resend_otp():
+    u = current_user()
+    if not u:
+        data = request.get_json(silent=True) or {}
+        req_email = (data.get('email') or request.form.get('email') or '').strip().lower()
+        if req_email:
+            u = User.query.filter_by(email=req_email).first()
+    if not u:
+        return jsonify({'error': 'Session expired. Please sign in again.'}), 401
+    if getattr(u, 'email_verified', False):
+        return jsonify({'message': 'Email is already verified.'}), 200
+    if _recent_otp_exists(u.id, 60):
+        return jsonify({'error': 'Please wait 60 seconds before requesting another code.'}), 429
+    ok, err = _create_and_send_otp(u)
+    if not ok:
+        print(f'⚠ resend_otp failed for {u.email}: {err}')
+        return jsonify({'error': 'Could not send code right now. Please try again.'}), 500
+    return jsonify({'message': 'A new verification code has been sent.'}), 200
 
 
 @app.route('/login', methods=['GET', 'POST'])
@@ -1207,27 +1303,6 @@ def reset_password(token=None):
 
     return render_template('reset_password.html', email=prefill_email, code=prefill_code)
 
-
-@app.route('/resend-otp', methods=['POST'])
-def resend_otp():
-    u = current_user()
-    if not u:
-        data = request.get_json(silent=True) or {}
-        req_email = (data.get('email') or request.form.get('email') or '').strip().lower()
-        if req_email:
-            u = User.query.filter_by(email=req_email).first()
-    if not u:
-        return jsonify({'error': 'Session expired. Please sign in again.'}), 401
-    if getattr(u, 'email_verified', False):
-        return jsonify({'message': 'Email is already verified.'}), 200
-    if _recent_otp_exists(u.id, 60):
-        return jsonify({'error': 'Please wait 60 seconds before requesting another code.'}), 429
-    ok, err = _create_and_send_otp(u)
-    if not ok:
-        print(f'⚠ resend_otp failed for {u.email}: {err}')
-        return jsonify({'error': 'Could not send code right now. Please try again.'}), 500
-    return jsonify({'message': 'A new verification code has been sent.'}), 200
-
 # ─────────────────────────────────────────────
 # VERIFICATION (AI screening + human admin approval)
 # ─────────────────────────────────────────────
@@ -1243,6 +1318,9 @@ def verify():
     if request.method == 'POST':
         legal_name = (request.form.get('legal_name') or u.full_name or '').strip()
         matric = request.form.get('matric_no', '').strip()
+        school_choice = (request.form.get('school') or request.form.get('university') or '').strip()
+        custom_school = (request.form.get('custom_school') or '').strip()
+        school = (custom_school or school_choice or getattr(u, 'school', '') or '').strip()[:150]
         faculty = request.form.get('faculty', '').strip()
         department = request.form.get('department', '').strip()
         level = request.form.get('level', '').strip()
@@ -1252,6 +1330,7 @@ def verify():
         errors = []
         if not legal_name: errors.append('Full legal name (as shown on your ID or admission letter) is required')
         if not matric: errors.append('Matric number required')
+        if not school: errors.append('University / school required')
         if not faculty: errors.append('Faculty required')
         if not department: errors.append('Department required')
         if not level: errors.append('Level required')
@@ -1260,16 +1339,19 @@ def verify():
 
         if errors:
             for e in errors: flash(e, 'error')
-            return render_template('verify.html', form=request.form, user=u, verification=existing_v)
+            return render_template('verify.html', form=request.form, user=u,
+                                   verification=existing_v, universities=UNIVERSITIES)
 
         if not allowed_file(file.filename):
             flash('Only PNG, JPG, JPEG, WEBP, or PDF allowed', 'error')
-            return render_template('verify.html', form=request.form, user=u, verification=existing_v)
+            return render_template('verify.html', form=request.form, user=u,
+                                   verification=existing_v, universities=UNIVERSITIES)
 
         existing_by_matric = StudentVerification.query.filter_by(matric_no=matric).first()
         if existing_by_matric and existing_by_matric.user_id != u.id:
             flash('This matric number is already registered', 'error')
-            return render_template('verify.html', form=request.form, user=u, verification=existing_v)
+            return render_template('verify.html', form=request.form, user=u,
+                                   verification=existing_v, universities=UNIVERSITIES)
 
         file_bytes = file.read()
         local_name = secure_filename(f"verify_{u.id}_{int(datetime.utcnow().timestamp())}_{file.filename}")
@@ -1337,19 +1419,19 @@ def verify():
 
         if not file_url:
             flash(f'Upload failed — {_last_upload_error or "please try again"}', 'error')
-            return render_template('verify.html', form=request.form, user=u, verification=existing_v)
+            return render_template('verify.html', form=request.form, user=u,
+                                   verification=existing_v, universities=UNIVERSITIES)
 
         old_path = existing_v.admission_letter_path if existing_v else None
         if existing_v:
             db.session.delete(existing_v)
             db.session.commit()
 
-        # Store legal name on User.full_name for verification records; display uses nickname if set
+        # Store legal name and chosen university on User; display uses nickname if set
         u.full_name = legal_name
+        if hasattr(u, 'school') and school:
+            u.school = school
 
-        # If AI check declined, record status='rejected' + exact reason so both admin and student see why,
-        # while still letting admin override/approve in the admin panel.
-        # If AI check passed, status stays 'pending' until human admin approves.
         ver_status = 'pending' if ai_passed else 'rejected'
         user_status = 'pending' if ai_passed else 'rejected'
         decline_reason = None if ai_passed else (ai_reason or 'Document did not match your details.')
@@ -1357,6 +1439,7 @@ def verify():
         v = StudentVerification(
             user_id=u.id,
             matric_no=matric,
+            school=school,
             faculty=faculty,
             department=department,
             level=level,
@@ -1381,10 +1464,11 @@ def verify():
             flash(f'Verification declined by automated review: {decline_reason}', 'error')
             return redirect(url_for('me'))
 
-        flash('Document passed AI screening and is now awaiting final admin approval.', 'success')
+        flash(f'Submitted for {school} — passed AI screening and awaiting final admin approval.', 'success')
         return redirect(url_for('me'))
 
-    return render_template('verify.html', form={}, user=u, verification=existing_v)
+    return render_template('verify.html', form={}, user=u,
+                           verification=existing_v, universities=UNIVERSITIES)
 
 @app.route('/pending')
 @login_required_browse
@@ -1393,7 +1477,21 @@ def pending():
     if u.verification_status == 'verified':
         return redirect(url_for('home'))
     v = StudentVerification.query.filter_by(user_id=u.id).first()
-    return render_template('pending.html', user=u, verification=v)
+    return render_template('pending.html', user=u, verification=v,
+                           school=_resolve_school(u, v),
+                           university_status=_university_status_label(u))
+
+@app.route('/api/universities')
+@login_required_browse
+def api_universities():
+    u = current_user()
+    v = StudentVerification.query.filter_by(user_id=u.id).first()
+    return jsonify({
+        'universities': UNIVERSITIES,
+        'selected_school': _resolve_school(u, v),
+        'university_status': _university_status_label(u),
+        'verification_status': u.verification_status,
+    })
 
 # ─────────────────────────────────────────────
 # HOME (browse-only for email-verified users; full access once student-verified)
@@ -1403,7 +1501,9 @@ def pending():
 def home():
     u = current_user()
     can_interact = (u.role == 'admin' or u.verification_status == 'verified')
-    return render_template('home.html', user=u, can_interact=can_interact)
+    return render_template('home.html', user=u, can_interact=can_interact,
+                           school=_resolve_school(u),
+                           university_status=_university_status_label(u))
 
 @app.route('/community-guidelines')
 def community_guidelines():
@@ -1432,12 +1532,16 @@ def serialize_post(p, me_id, like_count=None, comment_count=None,
 
     author_verified = bool(
         (not p.anonymous) and p.author
-        and getattr(p.author, 'verification_status', None) == 'verified'
+        and (getattr(p.author, 'verification_status', None) == 'verified'
+             or getattr(p.author, 'role', None) == 'admin')
     )
+    author_school = _resolve_school(p.author) if author_verified else ''
 
     return {
         'id': p.id, 'user_id': user_id, 'author': author, 'avatar': avatar,
         'anonymous': p.anonymous, 'verified': author_verified,
+        'school': author_school,
+        'university_status': _university_status_label(p.author) if author_verified else '',
         'time': time_ago(p.created_at), 'tag': p.tag, 'content': p.content,
         'image': get_file_url(p.image_path),
         'likes': like_count, 'comments': comment_count, 'liked': liked,
@@ -2080,6 +2184,7 @@ def serialize_listing(l, me_id):
         'sold': l.sold,
         'seller': _user_display_name(seller), 'seller_id': seller.id,
         'seller_verified': seller.verification_status == 'verified',
+        'seller_school': _resolve_school(seller) if seller.verification_status == 'verified' else '',
         'seller_whatsapp': getattr(seller, 'whatsapp_number', '') or '',
         'mine': l.user_id == me_id, 'time': time_ago(l.created_at),
         'featured': is_featured,
@@ -2382,10 +2487,8 @@ def admin_ads():
     g = _admin_guard()
     if g: return g
 
-    pending = AdPayment.query.filter_by(status='pending')\
-        .order_by(AdPayment.created_at.desc()).all()
-    recent = AdPayment.query.filter(AdPayment.status != 'pending')\
-        .order_by(AdPayment.approved_at.desc()).limit(30).all()
+    pending = AdPayment.query.filter_by(status='pending')        .order_by(AdPayment.created_at.desc()).all()
+    recent = AdPayment.query.filter(AdPayment.status != 'pending')        .order_by(AdPayment.approved_at.desc()).limit(30).all()
 
     return render_template('admin_ads.html', pending=pending, recent=recent)
 
@@ -3014,6 +3117,7 @@ def api_chat_users():
     return jsonify([{
         'id': u.id,
         'full_name': _user_display_name(u),
+        'school': _resolve_school(u),
         'avatar': user_avatar(u)
     } for u in users if u.id not in blocked][:50])
 
@@ -3134,7 +3238,8 @@ def api_users_search():
         name = _user_display_name(u).lower()
         full = (u.full_name or '').lower()
         email = (u.email or '').lower()
-        if q in name or q in full: return True
+        school = _resolve_school(u).lower()
+        if q in name or q in full or (school and q in school): return True
         if any(w.startswith(q) for w in name.split()): return True
         if q in email: return True
         local = email.split('@')[0] if '@' in email else ''
@@ -3153,6 +3258,7 @@ def api_users_search():
 
     return jsonify([{
         'id': u.id, 'name': _user_display_name(u), 'email': u.email,
+        'school': _resolve_school(u),
         'avatar': user_avatar(u),
         'existing_room_id': existing_rooms.get(dm_key_for(me, u.id)),
     } for u in matched])
@@ -3175,10 +3281,12 @@ def api_search():
     ).limit(200).all():
         name = _user_display_name(u).lower()
         email = (u.email or '').lower()
-        if q_lower in name or any(w.startswith(q_lower) for w in name.split()) or q_lower in email:
+        school = _resolve_school(u).lower()
+        if q_lower in name or any(w.startswith(q_lower) for w in name.split()) or q_lower in email or (school and q_lower in school):
             v = u.verification
             people.append({
                 'id': u.id, 'name': _user_display_name(u), 'avatar': user_avatar(u),
+                'school': _resolve_school(u, v),
                 'department': v.department if v else '',
                 'level': v.level if v else '',
             })
@@ -3234,7 +3342,8 @@ def api_users():
     users = User.query.filter(User.id != me, User.verification_status == 'verified')\
         .limit(200).all()
     return jsonify([{
-        'id': u.id, 'name': _user_display_name(u), 'email': u.email, 'avatar': user_avatar(u),
+        'id': u.id, 'name': _user_display_name(u), 'email': u.email,
+        'school': _resolve_school(u), 'avatar': user_avatar(u),
     } for u in users])
 
 # ─────────────────────────────────────────────
@@ -3251,7 +3360,13 @@ def me():
         Connection.status == 'accepted',
         db.or_(Connection.requester_id == u.id, Connection.recipient_id == u.id)
     ).count()
+    current_school = _resolve_school(u, v)
+    is_student_verified = (u.role == 'admin' or u.verification_status == 'verified')
     return render_template('me.html', user=u, verification=v,
+                           school=current_school,
+                           verified_school=current_school if is_student_verified else '',
+                           university_status=_university_status_label(u),
+                           universities=UNIVERSITIES,
                            post_count=post_count, listing_count=listing_count,
                            connection_count=connection_count,
                            avatar=user_avatar(u))
@@ -3265,6 +3380,8 @@ def api_me_update():
         u.full_name = d['full_name'].strip()[:120]
     if 'nickname' in d and hasattr(u, 'nickname'):
         u.nickname = (d['nickname'] or '').strip()[:60]
+    if 'school' in d and hasattr(u, 'school'):
+        u.school = (d['school'] or '').strip()[:150]
     if 'bio' in d:
         u.bio = (d['bio'] or '')[:200]
     if 'whatsapp_number' in d:
@@ -3275,8 +3392,31 @@ def api_me_update():
         'full_name': u.full_name,
         'nickname': getattr(u, 'nickname', '') or '',
         'display_name': _user_display_name(u),
+        'school': _resolve_school(u),
+        'university_status': _university_status_label(u),
         'bio': u.bio,
         'whatsapp_number': getattr(u, 'whatsapp_number', '') or '',
+    })
+
+@app.route('/api/me/school', methods=['POST', 'PATCH'])
+@login_required_browse
+def api_me_school():
+    u = current_user()
+    d = request.get_json(silent=True) or {}
+    school = (d.get('school') or d.get('university') or request.form.get('school') or '').strip()[:150]
+    if not school:
+        return jsonify({'error': 'University / school name is required'}), 400
+
+    if hasattr(u, 'school'):
+        u.school = school
+    v = StudentVerification.query.filter_by(user_id=u.id).first()
+    if v and hasattr(v, 'school'):
+        v.school = school
+    db.session.commit()
+    return jsonify({
+        'ok': True,
+        'school': school,
+        'university_status': _university_status_label(u),
     })
 
 @app.route('/api/me/videos')
@@ -3460,6 +3600,8 @@ def api_user_preview(uid):
         'name': _user_display_name(target),
         'avatar': user_avatar(target),
         'bio': target.bio or '',
+        'school': _resolve_school(target, v),
+        'university_status': _university_status_label(target),
         'department': v.department if v else '',
         'faculty': v.faculty if v else '',
         'level': v.level if v else '',
@@ -3487,6 +3629,8 @@ def serialize_connection_user(u, connection_status=None, connection_id=None):
     return {
         'id': u.id, 'name': _user_display_name(u), 'avatar': user_avatar(u),
         'bio': u.bio or '',
+        'school': _resolve_school(u),
+        'university_status': _university_status_label(u),
         'department': u.verification.department if u.verification else '',
         'faculty': u.verification.faculty if u.verification else '',
         'level': u.verification.level if u.verification else '',
@@ -3663,13 +3807,18 @@ def user_profile(uid):
     following_count = Follow.query.filter_by(follower_id=uid).count()
     is_following = bool(Follow.query.filter_by(follower_id=me.id, following_id=uid).first())
 
+    verified_school = _resolve_school(target, v)
     public_info = {
+        'school': verified_school,
+        'university_status': _university_status_label(target),
         'department': v.department if v else '',
         'faculty': v.faculty if v else '',
         'level': v.level if v else '',
     }
 
     return render_template('user.html', user=target, public_info=public_info,
+                           school=verified_school,
+                           university_status=_university_status_label(target),
                            post_count=post_count, follower_count=follower_count,
                            following_count=following_count, is_following=is_following,
                            avatar=user_avatar(target))
@@ -3840,6 +3989,9 @@ def admin_approve(vid):
     v.reviewed_at = datetime.utcnow()
     v.reviewed_by = u.id
     v.user.verification_status = 'verified'
+    v_school = _resolve_school(v.user, v)[:150]
+    if v_school and hasattr(v.user, 'school'):
+        v.user.school = v_school
     db.session.commit()
 
     log_admin_action('approve', target_user_id=v.user_id, detail=v.matric_no)
@@ -4158,6 +4310,7 @@ def api_debug_users():
     users = User.query.all()
     return jsonify([{
         'id': u2.id, 'name': u2.full_name, 'nickname': getattr(u2, 'nickname', '') or '',
+        'school': _resolve_school(u2),
         'email': u2.email, 'role': u2.role, 'status': u2.verification_status,
         'has_picture': bool(u2.profile_picture_path),
         'whatsapp': getattr(u2, 'whatsapp_number', '') or '',
@@ -4269,6 +4422,7 @@ def _init_db():
                 wanted = {
                     'users': {
                         'nickname':                'VARCHAR(60)',
+                        'school':                  'VARCHAR(150)',
                         'whatsapp_number':         'VARCHAR(20)',
                         'bio':                     'VARCHAR(200)',
                         'subaccount_code':         'VARCHAR(50)',
@@ -4296,6 +4450,7 @@ def _init_db():
                         'parent_id':               'INTEGER',
                     },
                     'student_verifications': {
+                        'school':                  'VARCHAR(150)',
                         'ai_screening':            'TEXT',
                     },
                 }
