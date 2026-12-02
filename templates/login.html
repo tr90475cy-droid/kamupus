@@ -18,6 +18,16 @@
     <h1>Welcome <em>back</em></h1>
     <p class="sub">Sign in to your campus community.</p>
 
+    {% with msgs = get_flashed_messages(with_categories=true) %}
+      {% if msgs %}
+        <div class="flash-list" style="margin-bottom:14px">
+          {% for cat, m in msgs %}
+            <div class="msg {{ cat }}" style="padding:10px 12px;border-radius:8px;font-size:13px;margin-bottom:8px">{{ m }}</div>
+          {% endfor %}
+        </div>
+      {% endif %}
+    {% endwith %}
+
     <form method="POST" action="{{ url_for('login') }}">
       <div class="field">
         <label for="email">Email</label>
@@ -43,11 +53,11 @@
         </div>
       </div>
 
-<p style="text-align:right;margin:-6px 0 10px;font-size:13px">
-  <a href="{{ url_for('forgot_password') }}" style="color:#a9b9dc">
-    Forgot password?
-  </a>
-</p>
+      <p style="text-align:right;margin:-6px 0 10px;font-size:13px">
+        <a href="{{ url_for('forgot_password') }}" style="color:#a9b9dc">
+          Forgot password?
+        </a>
+      </p>
 
       <button type="submit" class="btn btn-primary btn-block">Sign In</button>
     </form>

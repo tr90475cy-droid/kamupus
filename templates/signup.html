@@ -1,3 +1,4 @@
+
 {% extends "base.html" %}
 
 {% block title %}Sign Up{% endblock %}
@@ -17,34 +18,74 @@
 
     <h1>Join the <em>community</em></h1>
     <p class="terms-note" style="font-size:.85rem;color:#666;margin-top:1rem">
-  By creating an account you agree to our
-  <a href="/community-guidelines" target="_blank" rel="noopener noreferrer">
-    Community Guidelines
-</a>
-</p>
-    <p class="sub">Create your account — you'll verify as a student next.</p>
+      By creating an account you agree to our
+      <a href="/community-guidelines" target="_blank" rel="noopener noreferrer">Community Guidelines</a>
+    </p>
+    <p class="sub">Create your account — you'll verify your email and student status next.</p>
 
-    <form method="POST" action="{{ url_for('signup') }}">
+    {% if error %}
+      <div class="alert alert-error" role="alert">{{ error }}</div>
+    {% endif %}
+
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% if messages %}
+        {% for category, message in messages %}
+          <div class="alert alert-{{ category }}" role="alert">{{ message }}</div>
+        {% endfor %}
+      {% endif %}
+    {% endwith %}
+
+    <form method="POST" action="{{ url_for('signup') }}" novalidate>
       <div class="field">
         <label for="full_name">Full name</label>
-        <input type="text" id="full_name" name="full_name" value="{{ form.full_name or '' }}" placeholder="e.g. Tolu Adeyemi" required autofocus maxlength="120">
+        <input
+          type="text"
+          id="full_name"
+          name="full_name"
+          value="{{ form.full_name or '' }}"
+          placeholder="e.g. Tolu Adeyemi"
+          required
+          autofocus
+          maxlength="120"
+        >
       </div>
 
       <div class="field">
         <label for="email">Email</label>
-        <input type="email" id="email" name="email" value="{{ form.email or '' }}" placeholder="you@email.com" required>
+        <input
+          type="email"
+          id="email"
+          name="email"
+          value="{{ form.email or '' }}"
+          placeholder="you@email.com"
+          required
+        >
       </div>
 
       <div class="field">
         <label for="phone">Phone <span class="text-muted">(optional)</span></label>
-        <input type="tel" id="phone" name="phone" value="{{ form.phone or '' }}" placeholder="0803 000 0000" maxlength="20">
+        <input
+          type="tel"
+          id="phone"
+          name="phone"
+          value="{{ form.phone or '' }}"
+          placeholder="0803 000 0000"
+          maxlength="20"
+        >
       </div>
 
       <div class="grid-2">
         <div class="field">
           <label for="password">Password</label>
           <div class="password-wrap">
-            <input type="password" id="password" name="password" placeholder="min 6 chars" required minlength="6">
+            <input
+              type="password"
+              id="password"
+              name="password"
+              placeholder="min 6 chars"
+              required
+              minlength="6"
+            >
             <button type="button" class="password-toggle" data-target="password" aria-label="Show password">
               <svg class="icon-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/>
@@ -63,7 +104,14 @@
         <div class="field">
           <label for="confirm">Confirm</label>
           <div class="password-wrap">
-            <input type="password" id="confirm" name="confirm" placeholder="repeat password" required minlength="6">
+            <input
+              type="password"
+              id="confirm"
+              name="confirm"
+              placeholder="repeat password"
+              required
+              minlength="6"
+            >
             <button type="button" class="password-toggle" data-target="confirm" aria-label="Show password">
               <svg class="icon-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/>

@@ -1,0 +1,302 @@
+{% extends "base.html" %}
+
+{% block title %}Verify OTP{% endblock %}
+
+{% block content %}
+
+<style>
+.otp-inputs {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 8px;
+  margin: 18px 0 12px;
+}
+.otp-digit {
+  height: 52px;
+  text-align: center;
+  font-size: 20px;
+  font-weight: 700;
+  border: 1.5px solid #d1d5db;
+  border-radius: 10px;
+  background: #fff;
+  color: #111827;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.otp-digit:focus {
+  border-color: #111827;
+  box-shadow: 0 0 0 3px rgba(17, 24, 39, 0.08);
+}
+.otp-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+  color: #6b7280;
+  margin-bottom: 16px;
+}
+.otp-resend-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: #111827;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.otp-resend-btn:disabled {
+  color: #9ca3af;
+  text-decoration: none;
+  cursor: not-allowed;
+}
+.otp-feedback {
+  font-size: 13px;
+  margin-bottom: 12px;
+}
+</style>
+
+<div class="center-wrap">
+  <div class="card card-wide">
+
+    <div class="brand-row">
+      <div class="brand-mark">K</div>
+      <div>
+        <div class="brand-name">Kamupus</div>
+        <div class="brand-sub">Lead City University</div>
+      </div>
+    </div>
+
+    <h1>Verify your <em>code</em></h1>
+    <p class="sub">
+      Enter the 6-digit one-time passcode sent to
+      <strong>{{ email or (form.email if form else '') or 'your email' }}</strong>.
+    </p>
+
+    {% if error %}
+      <div class="alert alert-error" role="alert">{{ error }}</div>
+    {% endif %}
+
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% if messages %}
+        {% for category, message in messages %}
+          <div class="alert alert-{{ category }}" role="alert">{{ message }}</div>
+        {% endfor %}
+      {% endif %}
+    {% endwith %}
+
+    <div id="otpStatusMsg" class="otp-feedback hidden" role="status" aria-live="polite"></div>
+
+    <form method="POST" action="{{ url_for('verify_otp') if 'verify_otp' in current_app.view_functions else '/verify-otp' }}" id="otpForm" novalidate>
+      {% if email or (form and form.email) %}
+        <input type="hidden" name="email" value="{{ email or form.email }}">
+      {% endif %}
+      <input type="hidden" name="otp" id="otpHidden" value="{{ (form.otp if form else '') or '' }}">
+
+      <div class="otp-inputs" role="group" aria-label="6-digit one-time password">
+        {% for i in range(6) %}
+          <input
+            type="text"
+            inputmode="numeric"
+            pattern="[0-9]*"
+            maxlength="1"
+            class="otp-digit"
+            id="otpDigit{{ i }}"
+            aria-label="Digit {{ i + 1 }}"
+            autocomplete="{% if i == 0 %}one-time-code{% else %}off{% endif %}"
+            {% if i == 0 %}autofocus{% endif %}
+          >
+        {% endfor %}
+      </div>
+
+      <div class="otp-meta">
+        <span id="otpTimerText">Code expires in <strong id="otpCountdown">05:00</strong></span>
+        <button type="button" class="otp-resend-btn" id="resendOtpBtn" disabled>Resend code</button>
+      </div>
+
+      <button type="submit" class="btn btn-primary btn-block" id="otpSubmitBtn">Verify &amp; Continue</button>
+    </form>
+
+    <p class="card-footer">
+      Wrong email address? <a href="{{ url_for('signup') }}">Go back to sign up</a>
+    </p>
+
+  </div>
+</div>
+
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  const digits = Array.from(document.querySelectorAll('.otp-digit'));
+  const hiddenInput = document.getElementById('otpHidden');
+  const form = document.getElementById('otpForm');
+  const submitBtn = document.getElementById('otpSubmitBtn');
+  const countdownEl = document.getElementById('otpCountdown');
+  const timerTextEl = document.getElementById('otpTimerText');
+  const resendBtn = document.getElementById('resendOtpBtn');
+  const statusMsgEl = document.getElementById('otpStatusMsg');
+  const resendUrl = '{{ url_for("resend_otp") if "resend_otp" in current_app.view_functions else "/resend-otp" }}';
+
+  if (!digits.length || !hiddenInput || !form) return;
+
+  function showStatus(msg, isError) {
+    if (!statusMsgEl) return;
+    statusMsgEl.textContent = msg;
+    statusMsgEl.classList.remove('hidden');
+    statusMsgEl.style.color = isError ? '#b91c1c' : '#047857';
+  }
+
+  function clearStatus() {
+    if (!statusMsgEl) return;
+    statusMsgEl.textContent = '';
+    statusMsgEl.classList.add('hidden');
+  }
+
+  function syncHidden() {
+    hiddenInput.value = digits.map((d) => d.value.replace(/\D/g, '')).join('');
+    if (hiddenInput.value.length === 6) {
+      clearStatus();
+    }
+  }
+
+  if (hiddenInput.value) {
+    const preset = hiddenInput.value.replace(/\D/g, '').slice(0, 6).split('');
+    preset.forEach((ch, idx) => {
+      if (digits[idx]) digits[idx].value = ch;
+    });
+    syncHidden();
+  }
+
+  digits.forEach((input, idx) => {
+    input.addEventListener('input', (e) => {
+      const cleaned = (e.target.value || '').replace(/\D/g, '');
+      if (!cleaned) {
+        e.target.value = '';
+        syncHidden();
+        return;
+      }
+
+      if (cleaned.length > 1) {
+        const chars = cleaned.slice(0, 6 - idx).split('');
+        chars.forEach((ch, offset) => {
+          if (digits[idx + offset]) digits[idx + offset].value = ch;
+        });
+        const nextIdx = Math.min(idx + chars.length, digits.length - 1);
+        digits[nextIdx].focus();
+        syncHidden();
+        return;
+      }
+
+      e.target.value = cleaned;
+      syncHidden();
+      if (idx < digits.length - 1) {
+        digits[idx + 1].focus();
+      }
+    });
+
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Backspace' && !input.value && idx > 0) {
+        digits[idx - 1].value = '';
+        digits[idx - 1].focus();
+        syncHidden();
+      } else if (e.key === 'ArrowLeft' && idx > 0) {
+        digits[idx - 1].focus();
+      } else if (e.key === 'ArrowRight' && idx < digits.length - 1) {
+        digits[idx + 1].focus();
+      }
+    });
+
+    input.addEventListener('paste', (e) => {
+      const pasted = (e.clipboardData || window.clipboardData)?.getData('text') || '';
+      const nums = pasted.replace(/\D/g, '').slice(0, 6);
+      if (nums) {
+        e.preventDefault();
+        nums.split('').forEach((ch, i) => {
+          if (digits[i]) digits[i].value = ch;
+        });
+        syncHidden();
+        const focusTarget = digits[Math.min(nums.length, digits.length) - 1];
+        if (focusTarget) focusTarget.focus();
+      }
+    });
+  });
+
+  form.addEventListener('submit', (e) => {
+    syncHidden();
+    if (hiddenInput.value.length !== 6) {
+      e.preventDefault();
+      showStatus('Please enter all 6 digits of your code.', true);
+      const firstEmpty = digits.find((d) => !d.value) || digits[0];
+      firstEmpty.focus();
+      return;
+    }
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Verifying…';
+    }
+  });
+
+  let remaining = 300;
+  let intervalId = null;
+
+  function formatTime(sec) {
+    const m = String(Math.floor(sec / 60)).padStart(2, '0');
+    const s = String(sec % 60).padStart(2, '0');
+    return `${m}:${s}`;
+  }
+
+  function startTimer(seconds) {
+    remaining = seconds;
+    if (resendBtn) resendBtn.disabled = true;
+    if (timerTextEl) {
+      timerTextEl.innerHTML = `Code expires in <strong id="otpCountdown">${formatTime(remaining)}</strong>`;
+    }
+    if (intervalId) clearInterval(intervalId);
+    intervalId = setInterval(() => {
+      remaining -= 1;
+      const liveCountdown = document.getElementById('otpCountdown') || countdownEl;
+      if (remaining <= 0) {
+        clearInterval(intervalId);
+        if (timerTextEl) timerTextEl.textContent = 'Code expired';
+        if (resendBtn) resendBtn.disabled = false;
+        return;
+      }
+      if (liveCountdown) liveCountdown.textContent = formatTime(remaining);
+    }, 1000);
+  }
+
+  startTimer(300);
+
+  if (resendBtn) {
+    resendBtn.addEventListener('click', async () => {
+      resendBtn.disabled = true;
+      clearStatus();
+      try {
+        const emailVal = form.querySelector('input[name="email"]')?.value || '';
+        const res = await fetch(resendUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+          body: JSON.stringify({ email: emailVal })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+          digits.forEach((d) => { d.value = ''; });
+          hiddenInput.value = '';
+          digits[0]?.focus();
+          startTimer(300);
+          showStatus(data.message || 'A new verification code has been sent.', false);
+          return;
+        }
+        showStatus(data.error || 'Could not resend code. Please try again.', true);
+      } catch (_) {
+        showStatus('Network error while resending code. Please try again.', true);
+      }
+      resendBtn.disabled = false;
+    });
+  }
+})();
+</script>
+{% endblock %}

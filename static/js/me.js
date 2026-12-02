@@ -2,15 +2,15 @@
   'use strict';
 
   // ── Element refs ──
-  const postsEl         = document.getElementById('myPosts');
-  const videosEl        = document.getElementById('myVideos');
-  const followersList   = document.getElementById('followersList');
-  const followingList   = document.getElementById('followingList');
-  const followersCount  = document.getElementById('followersCount');
-  const followingCount  = document.getElementById('followingCount');
-  const videosCount     = document.getElementById('videosCount');
+  const postsEl        = document.getElementById('myPosts');
+  const videosEl       = document.getElementById('myVideos');
+  const followersList  = document.getElementById('followersList');
+  const followingList  = document.getElementById('followingList');
+  const followersCount = document.getElementById('followersCount');
+  const followingCount = document.getElementById('followingCount');
+  const videosCount    = document.getElementById('videosCount');
 
-  const tabsEl          = document.getElementById('profileTabs');
+  const tabsEl = document.getElementById('profileTabs');
   const panels = {
     posts:     document.getElementById('panelPosts'),
     videos:    document.getElementById('panelVideos'),
@@ -26,6 +26,7 @@
   const editSave  = document.getElementById('editProfileSave');
   const editName  = document.getElementById('editName');
   const editBio   = document.getElementById('editBio');
+  const nameEl    = document.getElementById('profileName');
   const bioEl     = document.getElementById('profileBio');
 
   // Avatar
@@ -39,9 +40,9 @@
   const previewClose  = document.getElementById('videoPreviewClose');
 
   // Likers modal
-  const likersModal  = document.getElementById('likersModal');
-  const likersList   = document.getElementById('likersList');
-  const likersClose  = document.getElementById('likersClose');
+  const likersModal = document.getElementById('likersModal');
+  const likersList  = document.getElementById('likersList');
+  const likersClose = document.getElementById('likersClose');
 
   // Notifications
   const notifBell  = document.getElementById('notifBell');
@@ -69,7 +70,30 @@
     return t === 'now' ? 'now' : t + ' ago';
   }
 
-  // FIX #1: attach error body to the thrown error so callers can show real messages
+  function safeUrl(u) {
+    if (!u || typeof u !== 'string') return '';
+    const trimmed = u.trim();
+    if (/^(https?:\/\/|\/|data:image\/(png|jpeg|jpg|webp|gif);base64,)/i.test(trimmed)) {
+      return trimmed;
+    }
+    return '';
+  }
+
+  // Centralized 403 verify-URL prompt for @verified_required endpoints
+  function maybePromptVerify(err) {
+    const status = err && (err.status || (err.body && err.body.status));
+    const body = err && err.body;
+    if (status === 403 && body && body.verify_url) {
+      const msg = (body.error || 'You need to verify your student status to do that.')
+                  + '\n\nGo to verification now?';
+      if (window.confirm(msg)) {
+        window.location.href = safeUrl(body.verify_url) || '/verify';
+      }
+      return true;
+    }
+    return false;
+  }
+
   async function fetchJson(url, opts) {
     const r = await fetch(url, opts);
     if (!r.ok) {
@@ -82,6 +106,23 @@
     return r.json();
   }
 
+  function activateTab(tab) {
+    if (!tab || !panels[tab]) return;
+    if (tabsEl) {
+      tabsEl.querySelectorAll('.chip').forEach(c => {
+        c.classList.toggle('active', c.dataset.tab === tab);
+      });
+    }
+    Object.entries(panels).forEach(([k, el]) => {
+      if (!el) return;
+      el.classList.toggle('hidden', k !== tab);
+    });
+    if (tab === 'posts')          { if (!loadedTabs.posts)     loadPosts(); }
+    else if (tab === 'videos')    { if (!loadedTabs.videos)    loadVideos(); }
+    else if (tab === 'followers') { if (!loadedTabs.followers) loadFollowers(); }
+    else if (tab === 'following') { if (!loadedTabs.following) loadFollowing(); }
+  }
+
   // ── POSTS ──
   async function loadPosts() {
     if (!postsEl) return;
@@ -90,20 +131,27 @@
       const posts = await fetchJson('/api/me/posts');
       if (!Array.isArray(posts) || !posts.length) {
         postsEl.innerHTML = '<div class="empty">You haven\'t posted yet.</div>';
+        loadedTabs.posts = true;
         return;
       }
       postsEl.innerHTML = posts.map(postHtml).join('');
       loadedTabs.posts = true;
-    } catch {
+    } catch (err) {
+      if (maybePromptVerify(err)) {
+        postsEl.innerHTML = '<div class="empty">Verify your account to see your posts.</div>';
+        return;
+      }
       postsEl.innerHTML = '<div class="empty">Could not load posts.</div>';
     }
   }
 
   function postHtml(p) {
+    const avatarSrc = safeUrl(p.avatar);
+    const imgSrc = safeUrl(p.image);
     const avatar = p.anonymous
       ? `<div class="avatar avatar-anon">🥷</div>`
-      : (p.avatar
-          ? `<img class="avatar" src="${esc(p.avatar)}" alt="">`
+      : (avatarSrc
+          ? `<img class="avatar" src="${esc(avatarSrc)}" alt="">`
           : `<div class="avatar avatar-blank"></div>`);
 
     const verifiedBadge = p.anonymous
@@ -123,7 +171,7 @@
           </div>
         </div>
         <p class="post-body">${esc(p.content)}</p>
-        ${p.image ? `<img class="post-img" src="${esc(p.image)}" alt="">` : ''}
+        ${imgSrc ? `<img class="post-img" src="${esc(imgSrc)}" alt="">` : ''}
         <div class="post-actions">
           <div class="act">❤️ <span>${fmtCount(p.likes)}</span></div>
           <div class="act">💬 <span>${fmtCount(p.comments)}</span></div>
@@ -147,18 +195,24 @@
       }
       videosEl.innerHTML = videos.map(videoThumbHtml).join('');
       loadedTabs.videos = true;
-    } catch {
+    } catch (err) {
+      if (maybePromptVerify(err)) {
+        videosEl.innerHTML = '<div class="empty" style="grid-column:1/-1;">Verify your account to see your videos.</div>';
+        return;
+      }
       videosEl.innerHTML = '<div class="empty" style="grid-column:1/-1;">Could not load videos.</div>';
     }
   }
 
   function videoThumbHtml(v) {
-    const thumb = v.thumbnail_url
-      ? `<img src="${esc(v.thumbnail_url)}" alt="" loading="lazy">`
+    const thumbSrc = safeUrl(v.thumbnail_url);
+    const videoSrc = safeUrl(v.video_url);
+    const thumb = thumbSrc
+      ? `<img src="${esc(thumbSrc)}" alt="" loading="lazy">`
       : `<div style="width:100%;height:100%;background:#1a1a1a;"></div>`;
 
     return `
-      <div class="video-thumb" data-vid="${v.id}" data-vurl="${esc(v.video_url)}" data-vcaption="${esc(v.caption || '')}">
+      <div class="video-thumb" data-vid="${Number(v.id) || 0}" data-vurl="${esc(videoSrc)}" data-vcaption="${esc(v.caption || '')}">
         ${thumb}
         <svg class="play-icon" viewBox="0 0 24 24" fill="currentColor">
           <path d="M8 5v14l11-7z"/>
@@ -167,7 +221,7 @@
           <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
           ${fmtCount(v.views)}
         </span>
-        <span class="thumb-likes" data-likers="${v.id}" title="See who liked">
+        <span class="thumb-likes" data-likers="${Number(v.id) || 0}" title="See who liked">
           <svg viewBox="0 0 24 24" fill="currentColor"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78Z"/></svg>
           ${fmtCount(v.likes)}
         </span>
@@ -180,12 +234,15 @@
       const likersBtn = e.target.closest('[data-likers]');
       if (likersBtn) {
         e.stopPropagation();
-        openLikers(Number(likersBtn.dataset.likers));
+        const vid = Number(likersBtn.dataset.likers);
+        if (vid > 0) openLikers(vid);
         return;
       }
       const thumb = e.target.closest('.video-thumb');
       if (!thumb || !previewModal || !previewPlayer) return;
-      previewPlayer.src = thumb.dataset.vurl;
+      const vurl = safeUrl(thumb.dataset.vurl);
+      if (!vurl) return;
+      previewPlayer.src = vurl;
       if (previewMeta) previewMeta.textContent = thumb.dataset.vcaption || '';
       previewModal.classList.add('open');
 
@@ -214,23 +271,31 @@
     likersList.innerHTML = '<div class="empty" style="padding:32px;text-align:center;color:#9ca3af;">Loading…</div>';
     likersModal.classList.add('open');
     try {
-      const users = await fetchJson('/api/videos/' + vid + '/likers');
+      const users = await fetchJson('/api/videos/' + encodeURIComponent(vid) + '/likers');
       if (!Array.isArray(users) || !users.length) {
         likersList.innerHTML = '<div class="empty" style="padding:32px;text-align:center;color:#9ca3af;">No likes yet.</div>';
         return;
       }
-      likersList.innerHTML = users.map(u => `
-        <a class="liker-row" href="/user/${u.id}">
-          ${u.avatar
-            ? `<img class="liker-avatar" src="${esc(u.avatar)}" alt="">`
-            : `<div class="liker-avatar"></div>`}
-          <div class="liker-info">
-            <div class="liker-name">${esc(u.name)}</div>
-            <div class="liker-time">${esc(agoLabel(u.time))}</div>
-          </div>
-        </a>
-      `).join('');
-    } catch {
+      likersList.innerHTML = users.map(u => {
+        const avatarSrc = safeUrl(u.avatar);
+        const uid = Number(u.id) || 0;
+        return `
+          <a class="liker-row" href="/user/${uid}">
+            ${avatarSrc
+              ? `<img class="liker-avatar" src="${esc(avatarSrc)}" alt="">`
+              : `<div class="liker-avatar"></div>`}
+            <div class="liker-info">
+              <div class="liker-name">${esc(u.name)}</div>
+              <div class="liker-time">${esc(agoLabel(u.time))}</div>
+            </div>
+          </a>
+        `;
+      }).join('');
+    } catch (err) {
+      if (maybePromptVerify(err)) {
+        likersList.innerHTML = '<div class="empty" style="padding:32px;text-align:center;color:#9ca3af;">Verify your account to see who liked.</div>';
+        return;
+      }
       likersList.innerHTML = '<div class="empty" style="padding:32px;text-align:center;color:#9ca3af;">Could not load.</div>';
     }
   }
@@ -252,7 +317,12 @@
         ? users.map(u => userCard(u)).join('')
         : '<div class="empty">No followers yet. Post often to get noticed!</div>';
       loadedTabs.followers = true;
-    } catch {
+    } catch (err) {
+      if (maybePromptVerify(err)) {
+        if (followersCount) followersCount.textContent = '0';
+        followersList.innerHTML = '<div class="empty">Verify your account to start following people.</div>';
+        return;
+      }
       followersList.innerHTML = '<div class="empty">Could not load followers.</div>';
     }
   }
@@ -268,14 +338,21 @@
         ? users.map(u => userCard(u)).join('')
         : '<div class="empty">You aren\'t following anyone yet. Tap "Find friends".</div>';
       loadedTabs.following = true;
-    } catch {
+    } catch (err) {
+      if (maybePromptVerify(err)) {
+        if (followingCount) followingCount.textContent = '0';
+        followingList.innerHTML = '<div class="empty">Verify your account to start following people.</div>';
+        return;
+      }
       followingList.innerHTML = '<div class="empty">Could not load following.</div>';
     }
   }
 
   function userCard(u) {
-    const avatarHtml = u.avatar
-      ? `<img class="connect-avatar" src="${esc(u.avatar)}" alt="">`
+    const avatarSrc = safeUrl(u.avatar);
+    const uid = Number(u.id) || 0;
+    const avatarHtml = avatarSrc
+      ? `<img class="connect-avatar" src="${esc(avatarSrc)}" alt="">`
       : `<div class="connect-avatar connect-avatar-blank"></div>`;
     const meta = [u.level ? u.level + 'L' : '', u.department].filter(Boolean).join(' · ');
     return `
@@ -287,28 +364,35 @@
           ${u.bio ? `<div class="connect-bio">${esc(u.bio)}</div>` : ''}
         </div>
         <div class="connect-action">
-          <button class="btn btn-ghost btn-sm" data-action="message" data-uid="${u.id}">Message</button>
+          <button class="btn btn-ghost btn-sm" data-action="message" data-uid="${uid}">Message</button>
         </div>
       </div>
     `;
   }
 
-  // FIX #1 + #3: handle both {id} and {room:{id}} shapes; surface 403 errors
   document.addEventListener('click', async (e) => {
+    const statBtn = e.target.closest('.profile-stat-btn[data-tab]');
+    if (statBtn) {
+      activateTab(statBtn.dataset.tab);
+      return;
+    }
+
     const btn = e.target.closest('[data-action="message"]');
     if (!btn) return;
-    const uid = btn.dataset.uid;
+    const uid = Number(btn.dataset.uid);
+    if (!uid) return;
     btn.disabled = true;
     try {
-      const data = await fetchJson('/api/chat/dm/' + uid, { method: 'POST' });
+      const data = await fetchJson('/api/chat/dm/' + encodeURIComponent(uid), { method: 'POST' });
       const room = data?.room || data;
-      if (room && room.id) {
-        window.location.href = '/chat?room=' + room.id;
+      const roomId = Number(room?.id);
+      if (roomId > 0) {
+        window.location.href = '/chat?room=' + encodeURIComponent(roomId);
       } else {
-        window.location.href = '/chat?dm=' + uid;
+        window.location.href = '/chat?dm=' + encodeURIComponent(uid);
       }
     } catch (err) {
-      // Real backend message (e.g. "Cannot start a conversation with this user.")
+      if (maybePromptVerify(err)) return;
       alert(err.body?.error || err.message || 'Could not start chat.');
     } finally {
       btn.disabled = false;
@@ -320,19 +404,7 @@
     tabsEl.addEventListener('click', (e) => {
       const chip = e.target.closest('.chip');
       if (!chip) return;
-      tabsEl.querySelectorAll('.chip').forEach(c => c.classList.remove('active'));
-      chip.classList.add('active');
-
-      const tab = chip.dataset.tab;
-      Object.entries(panels).forEach(([k, el]) => {
-        if (!el) return;
-        el.classList.toggle('hidden', k !== tab);
-      });
-
-      if (tab === 'posts')         { if (!loadedTabs.posts)     loadPosts(); }
-      else if (tab === 'videos')   { if (!loadedTabs.videos)    loadVideos(); }
-      else if (tab === 'followers'){ if (!loadedTabs.followers) loadFollowers(); }
-      else if (tab === 'following'){ if (!loadedTabs.following) loadFollowing(); }
+      activateTab(chip.dataset.tab);
     });
   }
 
@@ -358,42 +430,73 @@
         const data = await fetchJson('/api/me', {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ full_name: editName.value, bio: editBio.value })
+          body: JSON.stringify({
+            full_name: editName ? editName.value : undefined,
+            bio: editBio ? editBio.value : undefined
+          })
         });
         if (data && data.ok) {
+          if (nameEl && data.full_name) nameEl.textContent = data.full_name;
           if (bioEl) bioEl.textContent = data.bio || 'No bio yet.';
           closeEdit();
         }
       } catch (err) {
+        if (maybePromptVerify(err)) return;
         alert(err.body?.error || 'Could not save profile. Please try again.');
-      } finally { editSave.disabled = false; }
+      } finally {
+        editSave.disabled = false;
+      }
     });
   }
 
   // ── AVATAR ──
   if (avatarFile) {
     avatarFile.addEventListener('change', async () => {
-      const file = avatarFile.files[0];
+      const file = avatarFile.files && avatarFile.files[0];
       if (!file) return;
-      if (!file.type.startsWith('image/')) { alert('Please choose an image file.'); return; }
+      if (!file.type || !file.type.startsWith('image/')) {
+        alert('Please choose an image file.');
+        avatarFile.value = '';
+        return;
+      }
       const fd = new FormData();
       fd.append('picture', file);
       try {
         const r = await fetch('/api/me/picture', { method: 'POST', body: fd });
-        if (r.ok) window.location.reload();
-        else {
+        if (r.ok) {
+          window.location.reload();
+        } else {
           const err = await r.json().catch(() => ({}));
+          if (err.verify_url) {
+            if (window.confirm((err.error || 'Verify your account to upload a picture.') + '\n\nGo to verification now?')) {
+              window.location.href = safeUrl(err.verify_url) || '/verify';
+            }
+            return;
+          }
           alert(err.error || 'Could not upload picture.');
         }
-      } catch { alert('Upload failed. Please try again.'); }
+      } catch {
+        alert('Upload failed. Please try again.');
+      } finally {
+        avatarFile.value = '';
+      }
     });
   }
 
   if (avatarRemove) {
     avatarRemove.addEventListener('click', async () => {
       if (!confirm('Remove your profile picture?')) return;
-      const r = await fetch('/api/me/picture', { method: 'DELETE' });
-      if (r.ok) window.location.reload();
+      try {
+        const r = await fetch('/api/me/picture', { method: 'DELETE' });
+        if (r.ok) {
+          window.location.reload();
+          return;
+        }
+        const err = await r.json().catch(() => ({}));
+        alert(err.error || 'Could not remove profile picture.');
+      } catch {
+        alert('Request failed. Please try again.');
+      }
     });
   }
 
@@ -402,8 +505,9 @@
     if (!notifBadge) return;
     try {
       const d = await fetchJson('/api/notifications/unread-count');
-      if (d && d.count > 0) {
-        notifBadge.textContent = d.count > 99 ? '99+' : d.count;
+      const count = Number(d?.count) || 0;
+      if (count > 0) {
+        notifBadge.textContent = count > 99 ? '99+' : String(count);
         notifBadge.classList.add('on');
       } else {
         notifBadge.classList.remove('on');
@@ -447,15 +551,17 @@
       follow: 'started following you',
     }[n.type] || 'interacted with you';
 
+    const avatarSrc = safeUrl(n.actor_avatar);
+
     return `
       <div class="notif-item ${n.read ? '' : 'unread'}">
-        ${n.actor_avatar
-          ? `<img class="notif-avatar" src="${esc(n.actor_avatar)}" alt="">`
+        ${avatarSrc
+          ? `<img class="notif-avatar" src="${esc(avatarSrc)}" alt="">`
           : `<div class="notif-avatar"></div>`}
         <div class="notif-body">
           <div class="notif-text">
             <strong>${esc(n.actor)}</strong> ${verb}
-            ${n.preview ? ` <span style="color:#6b7280;">"${esc(n.preview.slice(0, 50))}"</span>` : ''}
+            ${n.preview ? ` <span style="color:#6b7280;">"${esc(String(n.preview).slice(0, 50))}"</span>` : ''}
           </div>
           <div class="notif-time">${esc(agoLabel(n.time))} · ${icon}</div>
         </div>
@@ -469,9 +575,17 @@
     if (e.target === notifModal) notifModal.classList.remove('open');
   });
 
+  // Escape key closes any open modal
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (previewModal && previewModal.classList.contains('open')) closePreview();
+    if (editModal && editModal.classList.contains('open')) closeEdit();
+    if (likersModal && likersModal.classList.contains('open')) likersModal.classList.remove('open');
+    if (notifModal && notifModal.classList.contains('open')) notifModal.classList.remove('open');
+  });
+
   // ── INIT ──
-  // FIX #2: only the default visible tab loads eagerly.
-  // Videos/followers/following load when their chip is clicked.
+  // Only the default visible tab loads eagerly; other tabs load on click.
   loadPosts();
   refreshNotifBadge();
   setInterval(refreshNotifBadge, 30000);

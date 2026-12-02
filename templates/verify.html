@@ -1,113 +1,242 @@
 {% extends "base.html" %}
-
-{% block title %}Verify{% endblock %}
-
+{% block title %}Student Verification{% endblock %}
 {% block content %}
 
-<div class="center-wrap">
-  <div class="card card-wide">
+<style>
+.verify-wrap {
+  max-width: 560px;
+  margin: 0 auto;
+  padding: 20px 16px 48px;
+}
+.verify-card {
+  background: #fff;
+  border: 1px solid #e5e7eb;
+  border-radius: 16px;
+  padding: 20px;
+  margin-bottom: 16px;
+}
+.verify-title {
+  margin: 0 0 6px;
+  font-size: 20px;
+  font-weight: 700;
+  color: #111827;
+}
+.verify-sub {
+  margin: 0 0 18px;
+  font-size: 13.5px;
+  color: #4b5563;
+  line-height: 1.5;
+}
+.verify-status-banner {
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-bottom: 16px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.verify-status-banner.rejected {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #991b1b;
+}
+.verify-status-banner.pending {
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1e40af;
+}
+.verify-grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+@media (max-width: 520px) {
+  .verify-grid-2 { grid-template-columns: 1fr; }
+}
+.verify-field {
+  margin-bottom: 14px;
+}
+.verify-field label {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: #1f2937;
+  margin-bottom: 6px;
+}
+.verify-field input,
+.verify-field select {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 1px solid #d1d5db;
+  border-radius: 10px;
+  font-size: 14px;
+  color: #111827;
+  background: #fff;
+}
+.verify-field input[type="file"] {
+  padding: 8px;
+  background: #f9fafb;
+}
+.verify-hint {
+  font-size: 12px;
+  color: #6b7280;
+  margin-top: 5px;
+}
+.verify-actions {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 18px;
+}
+.verify-submit {
+  width: 100%;
+  padding: 12px 18px;
+  border: none;
+  border-radius: 12px;
+  background: #111827;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.verify-submit:hover {
+  background: #1f2937;
+}
+</style>
 
-    <h1>Student <em>verification</em></h1>
-    <p class="sub">Confirm you're a Lead City University student. Your details are private and only seen by our admins.</p>
-
-    <form method="POST" action="{{ url_for('verify') }}" enctype="multipart/form-data">
-      <div class="field">
-        <label for="matric_no">Matric Number</label>
-        <input
-          type="text"
-          id="matric_no"
-          name="matric_no"
-          value="{{ form.matric_no or '' }}"
-          placeholder="e.g. LCU/22/1234"
-          required
-          autofocus
-        >
+<div class="app">
+  <header class="header">
+    <div class="header-brand">
+      <a href="{{ url_for('me') }}" class="icon-btn" aria-label="Back to profile">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+      </a>
+      <div class="header-brand-text">
+        <div class="header-brand-name">Student Verification</div>
+        <div class="header-brand-sub">KAMUPUS</div>
       </div>
+    </div>
+  </header>
 
-      <div class="field">
-        <label for="faculty">Faculty</label>
-        <select id="faculty" name="faculty" required>
-          <option value="">Select faculty</option>
-          {% set faculties = [
-            'Basic Medical Sciences',
-            'Clinical Sciences',
-            'Communication & Media Studies',
-            'Education',
-            'Engineering',
-            'Environmental Design & Management',
-            'Humanities',
-            'Law',
-            'Management Sciences',
-            'Natural & Applied Sciences',
-            'Pharmacy',
-            'Social Sciences',
-            'Other'
-          ] %}
-          {% for f in faculties %}
-            <option value="{{ f }}" {% if form.faculty == f %}selected{% endif %}>{{ f }}</option>
-          {% endfor %}
-        </select>
+  <div class="verify-wrap">
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% if messages %}
+        {% for category, message in messages %}
+          <div class="verify-status-banner {{ 'rejected' if category == 'error' else 'pending' }}">
+            {{ message }}
+          </div>
+        {% endfor %}
+      {% endif %}
+    {% endwith %}
+
+    {% if verification and verification.status == 'rejected' %}
+      <div class="verify-status-banner rejected">
+        <strong>Previous submission declined:</strong>
+        {{ verification.rejection_reason or 'Please submit a clear student ID or admission letter matching your details.' }}
       </div>
-
-      <div class="field">
-        <label for="department">Department</label>
-        <input
-          type="text"
-          id="department"
-          name="department"
-          value="{{ form.department or '' }}"
-          placeholder="e.g. Computer Science"
-          required
-        >
+    {% elif verification and verification.status == 'pending' %}
+      <div class="verify-status-banner pending">
+        <strong>Submission under review:</strong>
+        Your document is queued for review. Submitting again will replace your current pending file.
       </div>
+    {% endif %}
 
-      <div class="grid-2">
-        <div class="field">
-          <label for="level">Level</label>
+    <div class="verify-card">
+      <h1 class="verify-title">Verify your student status</h1>
+      <p class="verify-sub">
+        Upload your student ID card or admission letter so we can unlock posting, comments, chat, marketplace, and events.
+      </p>
+
+      <form method="POST" action="{{ url_for('verify') }}" enctype="multipart/form-data">
+        <div class="verify-field">
+          <label for="legal_name">Full legal name</label>
+          <input
+            type="text"
+            id="legal_name"
+            name="legal_name"
+            value="{{ form.get('legal_name') if form and form.get('legal_name') is not none else user.full_name }}"
+            required
+          >
+          <div class="verify-hint">Must match the name on your student ID or admission letter.</div>
+        </div>
+
+        <div class="verify-grid-2">
+          <div class="verify-field">
+            <label for="matric_no">Matric number</label>
+            <input
+              type="text"
+              id="matric_no"
+              name="matric_no"
+              value="{{ form.get('matric_no', verification.matric_no if verification else '') }}"
+              required
+            >
+          </div>
+
+          <div class="verify-field">
+            <label for="admission_year">Admission year</label>
+            <input
+              type="text"
+              id="admission_year"
+              name="admission_year"
+              placeholder="e.g. 2024"
+              value="{{ form.get('admission_year', verification.admission_year if verification else '') }}"
+              required
+            >
+          </div>
+        </div>
+
+        <div class="verify-grid-2">
+          <div class="verify-field">
+            <label for="faculty">Faculty</label>
+            <input
+              type="text"
+              id="faculty"
+              name="faculty"
+              value="{{ form.get('faculty', verification.faculty if verification else '') }}"
+              required
+            >
+          </div>
+
+          <div class="verify-field">
+            <label for="department">Department</label>
+            <input
+              type="text"
+              id="department"
+              name="department"
+              value="{{ form.get('department', verification.department if verification else '') }}"
+              required
+            >
+          </div>
+        </div>
+
+        <div class="verify-field">
+          <label for="level">Current level</label>
+          {% set selected_level = form.get('level', verification.level if verification else '') %}
           <select id="level" name="level" required>
-            <option value="">Select level</option>
-            {% for l in ['100', '200', '300', '400', '500'] %}
-              <option value="{{ l }}" {% if form.level == l %}selected{% endif %}>{{ l }}L</option>
+            <option value="" disabled {% if not selected_level %}selected{% endif %}>Select level</option>
+            {% for lvl in ['100', '200', '300', '400', '500', '600'] %}
+              <option value="{{ lvl }}" {% if selected_level == lvl %}selected{% endif %}>{{ lvl }} Level</option>
             {% endfor %}
           </select>
         </div>
 
-        <div class="field">
-          <label for="admission_year">Admission Year</label>
+        <div class="verify-field">
+          <label for="admission_letter">Student ID or admission letter</label>
           <input
-            type="text"
-            id="admission_year"
-            name="admission_year"
-            value="{{ form.admission_year or '' }}"
-            placeholder="2023"
+            type="file"
+            id="admission_letter"
+            name="admission_letter"
+            accept=".png,.jpg,.jpeg,.webp,.pdf,image/png,image/jpeg,image/webp,application/pdf"
             required
-            maxlength="4"
           >
+          <div class="verify-hint">Allowed formats: PNG, JPG, JPEG, WEBP, or PDF.</div>
         </div>
-      </div>
 
-      <div class="field">
-        <label for="admission_letter">Admission Letter / Student ID photo</label>
-        <input
-          type="file"
-          id="admission_letter"
-          name="admission_letter"
-          accept="image/*,.pdf"
-          required
-        >
-        <p class="field-hint">
-          Upload a clear photo of your admission letter or student ID.
-          AI-generated or heavily edited images will be rejected automatically.
-        </p>
-      </div>
-
-      <button type="submit" class="btn btn-primary btn-block">Submit for Verification</button>
-    </form>
-
-    <p class="card-footer">
-      <a href="{{ url_for('logout') }}">Sign out</a>
-    </p>
-
+        <div class="verify-actions">
+          <button type="submit" class="verify-submit">Submit for verification</button>
+        </div>
+      </form>
+    </div>
   </div>
 </div>
 

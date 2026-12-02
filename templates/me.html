@@ -275,6 +275,56 @@
   color: #9ca3af;
   margin-top: 2px;
 }
+
+/* ── Verify CTA card ── */
+.verify-cta-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin: 16px;
+  padding: 16px 18px;
+  background: linear-gradient(135deg, #fef3c7 0%, #fde68a 100%);
+  border: 1px solid #fbbf24;
+  border-radius: 14px;
+  color: #78350f;
+}
+.verify-cta-card.pending {
+  background: linear-gradient(135deg, #eff6ff 0%, #dbeafe 100%);
+  border-color: #60a5fa;
+  color: #1e3a8a;
+}
+.verify-cta-text { flex: 1; min-width: 0; }
+.verify-cta-text strong {
+  display: block;
+  font-size: 14px;
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+.verify-cta-text p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  opacity: 0.85;
+}
+.verify-cta-btn {
+  flex-shrink: 0;
+  display: inline-block;
+  padding: 10px 16px;
+  background: #78350f;
+  color: #fff !important;
+  font-size: 13px;
+  font-weight: 700;
+  text-decoration: none;
+  border-radius: 10px;
+  white-space: nowrap;
+  transition: background 0.15s ease;
+}
+.verify-cta-btn:hover { background: #92400e; }
+.verify-cta-card.pending .verify-cta-btn {
+  background: #1e3a8a;
+}
+.verify-cta-card.pending .verify-cta-btn:hover { background: #1e40af; }
 </style>
 
 <div class="app">
@@ -290,7 +340,7 @@
       </div>
     </div>
     <div style="display:flex;gap:8px;">
-      <button class="icon-btn notif-bell" id="notifBell" aria-label="Notifications">
+      <button type="button" class="icon-btn notif-bell" id="notifBell" aria-label="Notifications">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/>
           <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>
@@ -306,7 +356,7 @@
   <div class="profile-hero">
     <div class="profile-avatar-wrap">
       {% if avatar %}
-        <img class="profile-avatar" src="{{ avatar }}" alt="" id="profileAvatarImg">
+        <img class="profile-avatar" src="{{ avatar }}" alt="{{ user.full_name }}" id="profileAvatarImg">
       {% else %}
         <div class="profile-avatar profile-avatar-blank" id="profileAvatarImg"></div>
       {% endif %}
@@ -317,11 +367,11 @@
       </label>
       <input type="file" id="avatarFile" accept="image/*" hidden>
       {% if avatar %}
-        <button class="profile-avatar-remove" id="avatarRemove" aria-label="Remove picture">✕</button>
+        <button type="button" class="profile-avatar-remove" id="avatarRemove" aria-label="Remove picture">✕</button>
       {% endif %}
     </div>
 
-    <h2 class="profile-name">{{ user.full_name }}</h2>
+    <h2 class="profile-name" id="profileName">{{ user.full_name }}</h2>
     <p class="profile-bio" id="profileBio">{{ user.bio or 'No bio yet.' }}</p>
 
     {% if verification %}
@@ -332,26 +382,26 @@
     {% endif %}
 
     <div class="profile-stats">
-      <button class="profile-stat-btn" data-tab="posts">
+      <button type="button" class="profile-stat-btn" data-tab="posts">
         <div class="stat-num">{{ post_count }}</div>
         <div class="stat-label">Posts</div>
       </button>
-      <button class="profile-stat-btn" data-tab="videos">
+      <button type="button" class="profile-stat-btn" data-tab="videos">
         <div class="stat-num" id="videosCount">0</div>
         <div class="stat-label">Videos</div>
       </button>
-      <button class="profile-stat-btn" data-tab="followers">
+      <button type="button" class="profile-stat-btn" data-tab="followers">
         <div class="stat-num" id="followersCount">0</div>
         <div class="stat-label">Followers</div>
       </button>
-      <button class="profile-stat-btn" data-tab="following">
+      <button type="button" class="profile-stat-btn" data-tab="following">
         <div class="stat-num" id="followingCount">0</div>
         <div class="stat-label">Following</div>
       </button>
     </div>
 
-            <div class="profile-actions">
-      <button class="btn btn-ghost btn-sm" id="editProfileBtn">Edit profile</button>
+    <div class="profile-actions">
+      <button type="button" class="btn btn-ghost btn-sm" id="editProfileBtn">Edit profile</button>
       <a href="{{ url_for('connect') }}" class="btn btn-ghost btn-sm">Find friends</a>
       <a href="{{ url_for('blocked_users') }}" class="btn btn-ghost btn-sm">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
@@ -363,6 +413,35 @@
         Blocked users
       </a>
     </div>
+  </div>
+
+  {% if user.role != 'admin' and user.verification_status != 'verified' %}
+    {% if user.verification_status == 'pending' %}
+      <div class="verify-cta-card pending">
+        <div class="verify-cta-text">
+          <strong>Verification under review</strong>
+          <p>We're checking your admission letter. You can keep browsing — we'll unlock posting, chatting, selling, and RSVPs once you're verified.</p>
+        </div>
+        <a href="{{ url_for('verify') }}" class="verify-cta-btn">View submission →</a>
+      </div>
+    {% elif user.verification_status == 'rejected' %}
+      <div class="verify-cta-card">
+        <div class="verify-cta-text">
+          <strong>Verification declined</strong>
+          <p>{{ verification.rejection_reason if verification and verification.rejection_reason else 'Your document could not be verified. Please upload a clearer student ID or admission letter.' }}</p>
+        </div>
+        <a href="{{ url_for('verify') }}" class="verify-cta-btn">Re-submit →</a>
+      </div>
+    {% else %}
+      <div class="verify-cta-card">
+        <div class="verify-cta-text">
+          <strong>You're browsing as a guest</strong>
+          <p>Verify your student status to post, comment, chat, sell, and RSVP to events.</p>
+        </div>
+        <a href="{{ url_for('verify') }}" class="verify-cta-btn">Verify now →</a>
+      </div>
+    {% endif %}
+  {% endif %}
 
   {% if verification %}
     <div class="detail-list profile-details">
@@ -375,10 +454,10 @@
   {% endif %}
 
   <div class="chips profile-tabs" id="profileTabs">
-    <button class="chip active" data-tab="posts">Posts</button>
-    <button class="chip" data-tab="videos">Videos</button>
-    <button class="chip" data-tab="followers">Followers</button>
-    <button class="chip" data-tab="following">Following</button>
+    <button type="button" class="chip active" data-tab="posts">Posts</button>
+    <button type="button" class="chip" data-tab="videos">Videos</button>
+    <button type="button" class="chip" data-tab="followers">Followers</button>
+    <button type="button" class="chip" data-tab="following">Following</button>
   </div>
 
   <section class="profile-panel" id="panelPosts">
@@ -409,16 +488,16 @@
 <div class="modal-back" id="editProfileModal">
   <div class="modal">
     <div class="modal-head">
-      <button class="modal-close" id="editProfileClose">✕</button>
+      <button type="button" class="modal-close" id="editProfileClose">✕</button>
       <div class="modal-title">Edit profile</div>
-      <button class="post-btn" id="editProfileSave">Save</button>
+      <button type="button" class="post-btn" id="editProfileSave">Save</button>
     </div>
     <div class="field">
-      <label>Full name</label>
+      <label for="editName">Full name</label>
       <input type="text" id="editName" value="{{ user.full_name }}" maxlength="120">
     </div>
     <div class="field">
-      <label>Bio</label>
+      <label for="editBio">Bio</label>
       <textarea id="editBio" maxlength="200" placeholder="Tell the campus who you are…">{{ user.bio or '' }}</textarea>
     </div>
   </div>
@@ -426,7 +505,7 @@
 
 <!-- VIDEO PREVIEW MODAL -->
 <div class="video-preview-modal" id="videoPreviewModal">
-  <button class="close" id="videoPreviewClose">✕</button>
+  <button type="button" class="close" id="videoPreviewClose">✕</button>
   <video id="videoPreviewPlayer" controls playsinline></video>
   <div class="video-preview-meta" id="videoPreviewMeta"></div>
 </div>
@@ -436,7 +515,7 @@
   <div class="likers-sheet">
     <div class="likers-header">
       <div class="likers-title">Liked by</div>
-      <button class="likers-close" id="likersClose">✕</button>
+      <button type="button" class="likers-close" id="likersClose">✕</button>
     </div>
     <div class="likers-list" id="likersList">
       <div class="empty" style="padding:32px;text-align:center;color:#9ca3af;">Loading…</div>
@@ -449,7 +528,7 @@
   <div class="notif-sheet">
     <div class="notif-header">
       <div class="notif-title">Notifications</div>
-      <button class="notif-close" id="notifClose">✕</button>
+      <button type="button" class="notif-close" id="notifClose">✕</button>
     </div>
     <div class="notif-list" id="notifList">
       <div class="empty" style="padding:32px;text-align:center;color:#9ca3af;">Loading…</div>

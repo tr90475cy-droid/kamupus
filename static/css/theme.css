@@ -1374,7 +1374,7 @@ h1 em, h2 em, h3 em { font-style: italic; color: var(--primary); font-weight: 80
   color: #1a1a1a;
 }
 .guidelines-page h1 { font-size: 2rem; margin-bottom: .5rem; }
-.guidelines-page h2 { font-size: 1.15rem; margin-top: 2rem; color: #111; }
-.guidelines-page p, .guidelines-page li { color: #333; font-size: .95rem; }
-.guidelines-intro { font-size: 1rem; color: #555; }
-.guidelines-footer { margin-top: 2.5rem; font-size: .85rem; color: #888; }
+.guidelines-page h2 { font-size: 1.15rem; margin-top: 2rem; color: #d43939; }
+.guidelines-page p, .guidelines-page li { color: #dfdddd; font-size: .95rem; }
+.guidelines-intro { font-size: 1rem; color: #faf6f6; }
+.guidelines-footer { margin-top: 2.5rem; font-size: .85rem; color: #f8f7f7; }

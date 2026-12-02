@@ -1,5 +1,7 @@
-import eventlet
-eventlet.monkey_patch()
+import platform
+if platform.system() != 'Windows':
+    import eventlet
+    eventlet.monkey_patch()
 
 import os
 import io
@@ -48,8 +50,8 @@ from models import (db, User, StudentVerification, Post, Like, Comment,
                     PastQuestion,
                     VideoPost, VideoLike, VideoComment, VideoSave,
                     VideoReport, PostRepost, VideoRepost, VideoTag,
-                    Notification, PasswordResetToken,
-                    UserBlock, UserReport)          # FIX: these two were never imported
+                    Notification, PasswordResetToken, EmailOTP,
+                    UserBlock, UserReport)
 from sqlalchemy.orm import joinedload
 from sqlalchemy import func, text
 from werkzeug.exceptions import RequestEntityTooLarge
@@ -65,7 +67,7 @@ APP_BASE_URL                      = os.environ.get('APP_BASE_URL', '').rstrip('/
 SMTP_HOST     = os.environ.get('SMTP_HOST', '')
 SMTP_PORT     = int(os.environ.get('SMTP_PORT', '587'))
 SMTP_USER     = os.environ.get('SMTP_USER', '')
-SMTP_PASSWORD = os.environ.get('SMTP_PASSWORD', '')
+SMTP_PASSWORD = (os.environ.get('SMTP_PASSWORD') or '').replace(' ', '')
 SMTP_FROM     = os.environ.get('SMTP_FROM', 'no-reply@kamupus.com')
 SMTP_USE_TLS  = os.environ.get('SMTP_USE_TLS', 'true').lower() == 'true'
 
@@ -101,8 +103,6 @@ ALLOWED_ORIGINS = _build_allowed_origins()
 SUPABASE_URL = os.environ.get('SUPABASE_URL', '')
 SUPABASE_KEY = os.environ.get('SUPABASE_SERVICE_KEY', '') or os.environ.get('SUPABASE_KEY', '')
 SUPABASE_BUCKET = os.environ.get('SUPABASE_BUCKET', 'uploads')
-# FIX: private bucket for sensitive documents (admission letters).
-# Create a PRIVATE bucket in Supabase and set this env var.
 SUPABASE_PRIVATE_BUCKET = os.environ.get('SUPABASE_PRIVATE_BUCKET', '')
 
 _last_upload_error = None
@@ -135,7 +135,6 @@ else:
 app = Flask(__name__)
 app.config.from_object(Config)
 
-# FIX: safer session cookies (also blunts CSRF)
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE='Lax',
@@ -148,9 +147,9 @@ db.init_app(app)
 # ─────────────────────────────────────────────
 # PAYMENT CONFIG
 # ─────────────────────────────────────────────
-AD_PAYMENT_BANK    = os.environ.get('AD_PAYMENT_BANK', 'OPay')
-AD_PAYMENT_ACCOUNT = os.environ.get('AD_PAYMENT_ACCOUNT', '9047552401')
-AD_PAYMENT_NAME    = os.environ.get('AD_PAYMENT_NAME', 'Oladipo Precious Adeola')
+AD_PAYMENT_BANK    = os.environ.get('AD_PAYMENT_BANK', '')
+AD_PAYMENT_ACCOUNT = os.environ.get('AD_PAYMENT_ACCOUNT', '')
+AD_PAYMENT_NAME    = os.environ.get('AD_PAYMENT_NAME', '')
 
 FLW_SECRET_KEY   = os.environ.get('FLW_SECRET_KEY', '')
 FLW_WEBHOOK_HASH = os.environ.get('FLW_WEBHOOK_HASH', '')
@@ -165,7 +164,7 @@ else:
 # ─────────────────────────────────────────────
 socketio = SocketIO(
     app,
-    cors_allowed_origins=ALLOWED_ORIGINS,      # FIX: was '*'
+    cors_allowed_origins=ALLOWED_ORIGINS,
     async_mode='eventlet',
     ping_interval=25,
     ping_timeout=60,
@@ -203,7 +202,7 @@ def _csrf_origin_check():
             p = urlparse(ref)
             origin = f'{p.scheme}://{p.netloc}'
     if not origin:
-        return  # non-browser client; session cookie is SameSite=Lax anyway
+        return
 
     if origin in ALLOWED_ORIGINS or urlparse(origin).netloc == request.host:
         return
@@ -272,7 +271,6 @@ def get_file_url(path):
         return url_for('private_file', key=path[len('private:'):])
     return url_for('uploaded_file', filename=path)
 
-# Use {{ file_url(path) }} in templates instead of url_for('uploaded_file', filename=path)
 app.jinja_env.globals['file_url'] = get_file_url
 
 def user_avatar(user):
@@ -280,8 +278,15 @@ def user_avatar(user):
         return None
     return get_file_url(getattr(user, 'profile_picture_path', None))
 
+def _user_display_name(user):
+    """Show nickname if set, otherwise fall back to full_name."""
+    if not user:
+        return 'Unknown'
+    nick = (getattr(user, 'nickname', None) or '').strip()
+    return nick or user.full_name
+
 def session_login_required(f):
-    """Session-based login check (replaces the old shadowing login_required)."""
+    """Session-based login check."""
     @wraps(f)
     def w(*a, **k):
         if not session.get('user_id'):
@@ -289,14 +294,45 @@ def session_login_required(f):
         return f(*a, **k)
     return w
 
-def verified_required(f):
+def login_required_browse(f):
+    """Logged in + email-verified — can READ content even if not student-verified."""
     @wraps(f)
     def w(*a, **k):
         u = current_user()
         if not u:
             return redirect(url_for('login'))
+        if u.role != 'admin' and not getattr(u, 'email_verified', False):
+            if request.path.startswith('/api/'):
+                return jsonify({
+                    'error': 'Please verify your email first.',
+                    'verify_url': url_for('verify_email'),
+                }), 403
+            return redirect(url_for('verify_email'))
+        return f(*a, **k)
+    return w
+
+def verified_required(f):
+    """Logged in, email-verified, AND student-verified — required for WRITE/interact actions."""
+    @wraps(f)
+    def w(*a, **k):
+        u = current_user()
+        if not u:
+            return redirect(url_for('login'))
+        if u.role != 'admin' and not getattr(u, 'email_verified', False):
+            if request.path.startswith('/api/'):
+                return jsonify({
+                    'error': 'Please verify your email first.',
+                    'verify_url': url_for('verify_email'),
+                }), 403
+            return redirect(url_for('verify_email'))
         if u.role != 'admin' and u.verification_status != 'verified':
-            return redirect(url_for('pending'))
+            if request.path.startswith('/api/'):
+                return jsonify({
+                    'error': 'Verify your student status on your profile to do this.',
+                    'verify_url': url_for('verify'),
+                    'profile_url': url_for('me'),
+                }), 403
+            return redirect(url_for('me'))
         return f(*a, **k)
     return w
 
@@ -476,7 +512,6 @@ def save_video(file, prefix, max_size_mb=50):
         _last_upload_error = 'Cloudinary not configured'
         return None, None, None, None
 
-    # ── Size check ──
     file.seek(0, os.SEEK_END)
     size_bytes = file.tell()
     file.seek(0)
@@ -484,7 +519,6 @@ def save_video(file, prefix, max_size_mb=50):
         _last_upload_error = f'File exceeds {max_size_mb} MB limit'
         return None, None, None, None
 
-    # ── Read bytes, wrap in BytesIO (FileStorage is not context-manager safe) ──
     try:
         file_bytes = file.read()
     except Exception as e:
@@ -492,9 +526,8 @@ def save_video(file, prefix, max_size_mb=50):
         return None, None, None, None
 
     stream = io.BytesIO(file_bytes)
-    stream.name = getattr(file, 'filename', None) or 'video.mp4'   # Cloudinary infers extension from .name
+    stream.name = getattr(file, 'filename', None) or 'video.mp4'
 
-    # ── Upload ──
     try:
         result = cloudinary.uploader.upload_large(
             stream,
@@ -541,10 +574,65 @@ def _notify(user_id, actor_id, type_, target_type=None, target_id=None, preview=
     except Exception as e:
         print(f'⚠ notify failed: {e}')
 
+def _send_password_reset_code_email(to_email, code):
+    """Send a 6-digit password reset code. Returns (ok, error)."""
+    if not SMTP_HOST or not SMTP_USER:
+        if IS_DEV:
+            print('\n' + '=' * 60)
+            print('PASSWORD RESET CODE (SMTP not configured — dev mode)')
+            print(f'  To:   {to_email}')
+            print(f'  Code: {code}')
+            print('=' * 60 + '\n')
+            return True, None
+        print('⚠ [RESET CODE EMAIL] SMTP not configured — cannot send reset code')
+        return False, 'SMTP not configured'
+
+    try:
+        msg = MIMEMultipart('alternative')
+        msg['Subject'] = 'Your KAMUPUS password reset code'
+        msg['From'] = SMTP_FROM
+        msg['To'] = to_email
+
+        minutes = PASSWORD_RESET_TOKEN_MINUTES
+        plain = (
+            f"Hi,\n\n"
+            f"Your KAMUPUS password reset code is: {code}\n\n"
+            f"Enter this code along with your email and new password within {minutes} minutes.\n"
+            f"If you didn't request this, ignore this email — your password won't change.\n\n"
+            f"— KAMUPUS\n"
+        )
+        html = f"""\
+        <div style="font-family:system-ui,sans-serif;max-width:520px;margin:auto">
+          <h2 style="color:#111">Your KAMUPUS password reset code</h2>
+          <p style="font-size:32px;letter-spacing:8px;font-weight:700;
+                    background:#f4f4f4;padding:18px;border-radius:8px;text-align:center">
+            {code}
+          </p>
+          <p>Enter this code on the reset page within <b>{minutes} minutes</b> to set a new password.</p>
+          <p style="color:#999;font-size:12px">
+            Didn't request this? You can ignore this email — nothing will change.
+          </p>
+        </div>"""
+
+        msg.attach(MIMEText(plain, 'plain'))
+        msg.attach(MIMEText(html, 'html'))
+
+        with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=20) as server:
+            if SMTP_USE_TLS:
+                server.starttls()
+            if SMTP_PASSWORD:
+                server.login(SMTP_USER, SMTP_PASSWORD)
+            server.send_message(msg)
+        return True, None
+
+    except Exception as e:
+        print(f'❌ [RESET CODE EMAIL] {type(e).__name__}: {e}')
+        return False, str(e)
+
+
 def _send_password_reset_email(to_email, reset_url):
     """Return (ok, error)."""
     if not SMTP_HOST or not SMTP_USER:
-        # FIX: only print the reset link in local development
         if IS_DEV:
             print('\n' + '=' * 60)
             print('PASSWORD RESET (SMTP not configured — dev mode)')
@@ -598,13 +686,119 @@ def _send_password_reset_email(to_email, reset_url):
         with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=20) as server:
             if SMTP_USE_TLS:
                 server.starttls()
-            server.login(SMTP_USER, SMTP_PASSWORD)
+            if SMTP_PASSWORD:
+                server.login(SMTP_USER, SMTP_PASSWORD)
             server.send_message(msg)
         return True, None
 
     except Exception as e:
         print(f'❌ [RESET EMAIL] {type(e).__name__}: {e}')
         return False, str(e)
+
+# ─────────────────────────────────────────────
+# SIGNUP EMAIL OTP
+# ─────────────────────────────────────────────
+def _invalidate_user_otps(user_id):
+    """Mark any unused OTPs for this user as used (before issuing a new one)."""
+    if not user_id:
+        return
+    EmailOTP.query.filter_by(user_id=user_id, used_at=None).update(
+        {'used_at': datetime.utcnow()}, synchronize_session=False
+    )
+
+def _send_otp_email(to_email, otp):
+    """Send the signup verification code. Returns (ok, error)."""
+    if not to_email:
+        return False, 'Missing recipient email'
+
+    if not SMTP_HOST or not SMTP_USER:
+        if IS_DEV:
+            print('\n' + '=' * 60)
+            print('SIGNUP OTP (SMTP not configured — dev mode)')
+            print(f'  To:  {to_email}')
+            print(f'  OTP: {otp}')
+            print('=' * 60 + '\n')
+            return True, None
+        print('⚠ [OTP EMAIL] SMTP not configured — cannot send OTP')
+        return False, 'SMTP not configured'
+
+    try:
+        msg = MIMEMultipart('alternative')
+        msg['Subject'] = 'Your KAMUPUS verification code'
+        msg['From']    = SMTP_FROM
+        msg['To']      = to_email
+
+        minutes = int(app.config.get('EMAIL_OTP_TTL_MINUTES', 10))
+
+        plain = (
+            f"Hi,\n\n"
+            f"Your KAMUPUS signup code is: {otp}\n\n"
+            f"It expires in {minutes} minutes. If you didn't sign up, ignore this email.\n\n"
+            f"— KAMUPUS\n"
+        )
+        html = f"""\
+        <div style="font-family:system-ui,sans-serif;max-width:520px;margin:auto">
+          <h2 style="color:#111">Your KAMUPUS verification code</h2>
+          <p style="font-size:32px;letter-spacing:8px;font-weight:700;
+                    background:#f4f4f4;padding:18px;border-radius:8px;text-align:center">
+            {otp}
+          </p>
+          <p>Enter this code to finish creating your account.
+             It expires in <b>{minutes} minutes</b>.</p>
+          <p style="color:#999;font-size:12px">
+            Didn't sign up? Ignore this email — no account will be created.
+          </p>
+        </div>"""
+
+        msg.attach(MIMEText(plain, 'plain'))
+        msg.attach(MIMEText(html,  'html'))
+
+        with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=20) as server:
+            if SMTP_USE_TLS:
+                server.starttls()
+            if SMTP_PASSWORD:
+                server.login(SMTP_USER, SMTP_PASSWORD)
+            server.send_message(msg)
+        return True, None
+
+    except Exception as e:
+        print(f'❌ [OTP EMAIL] {type(e).__name__}: {e}')
+        return False, str(e)
+
+def _create_and_send_otp(user):
+    """Create a fresh OTP for `user`, email it, return (ok, error)."""
+    if not user or not getattr(user, 'id', None) or not getattr(user, 'email', None):
+        return False, 'Invalid user or email'
+
+    raw = f'{secrets.randbelow(900000) + 100000}'    # 6 digits
+    h   = hashlib.sha256(raw.encode('utf-8')).hexdigest()
+    ttl = int(app.config.get('EMAIL_OTP_TTL_MINUTES', 10))
+
+    try:
+        _invalidate_user_otps(user.id)
+        db.session.add(EmailOTP(
+            user_id=user.id,
+            code_hash=h,
+            expires_at=datetime.utcnow() + timedelta(minutes=ttl),
+            requested_ip=client_ip(),
+        ))
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        print(f'❌ [OTP DB] {type(e).__name__}: {e}')
+        return False, 'Could not generate verification code'
+
+    return _send_otp_email(user.email, raw)
+
+def _recent_otp_exists(user_id, seconds):
+    """True if a fresh OTP was already created for this user in the last `seconds` seconds."""
+    if not user_id:
+        return False
+    cutoff = datetime.utcnow() - timedelta(seconds=max(0, int(seconds)))
+    return EmailOTP.query.filter(
+        EmailOTP.user_id == user_id,
+        EmailOTP.created_at > cutoff,
+    ).first() is not None
 
 # ─────────────────────────────────────────────
 # ADMIN SECURITY
@@ -696,8 +890,7 @@ def private_file(key):
 # ─────────────────────────────────────────────
 @app.route('/health')
 def health():
-    """Fast liveness probe — does NOT touch the DB.
-    Railway uses this. If it fails, the worker is truly hung."""
+    """Fast liveness probe — does NOT touch the DB."""
     return 'ok', 200
 
 
@@ -729,32 +922,33 @@ def index():
             return redirect(url_for('login'))
         if u.role == 'admin':
             return redirect(url_for('admin'))
-        if u.verification_status == 'verified':
-            return redirect(url_for('home'))
-        return redirect(url_for('pending'))
+        if not getattr(u, 'email_verified', False):
+            return redirect(url_for('verify_email'))
+        return redirect(url_for('home'))
 
     if not u:
         return render_template('landing.html')
     if u.role == 'admin':
         return redirect(url_for('admin'))
-    if u.verification_status == 'verified':
-        return redirect(url_for('home'))
-    return redirect(url_for('pending'))
+    if not getattr(u, 'email_verified', False):
+        return redirect(url_for('verify_email'))
+    return redirect(url_for('home'))
 
 # ─────────────────────────────────────────────
-# AUTH
+# AUTH + EMAIL OTP
 # ─────────────────────────────────────────────
 @app.route('/signup', methods=['GET', 'POST'])
 def signup():
     if request.method == 'POST':
         full_name = request.form.get('full_name', '').strip()
+        nickname = request.form.get('nickname', '').strip()
         email = request.form.get('email', '').strip().lower()
         phone = request.form.get('phone', '').strip()
         password = request.form.get('password', '')
         confirm = request.form.get('confirm', '')
 
         errors = []
-        if not full_name: errors.append('Full name is required')
+        if not full_name: errors.append('Full legal name is required')
         if not email or '@' not in email: errors.append('Valid email is required')
         if len(password) < 6: errors.append('Password must be at least 6 characters')
         if password != confirm: errors.append('Passwords do not match')
@@ -764,16 +958,87 @@ def signup():
             for e in errors: flash(e, 'error')
             return render_template('signup.html', form=request.form)
 
-        user = User(full_name=full_name, email=email, phone=phone,
-                    password_hash=generate_password_hash(password),
-                    avatar_seed=email, verification_status='unverified')
+        user = User(
+            full_name=full_name,
+            email=email,
+            phone=phone,
+            password_hash=generate_password_hash(password),
+            avatar_seed=email,
+            verification_status='unverified',
+            email_verified=False,
+        )
+        if hasattr(user, 'nickname') and nickname:
+            user.nickname = nickname[:60]
+
         db.session.add(user)
         db.session.commit()
         session['user_id'] = user.id
         session.permanent = True
-        return redirect(url_for('verify'))
+
+        ok, err = _create_and_send_otp(user)
+        if not ok:
+            print(f'⚠ signup OTP failed for {user.email}: {err}')
+            flash('Account created, but we could not send the code yet. Click Resend below.', 'error')
+        else:
+            flash('We sent a 6-digit verification code to your email.', 'info')
+
+        return redirect(url_for('verify_email'))
 
     return render_template('signup.html', form={})
+
+
+@app.route('/verify-email', methods=['GET', 'POST'])
+@session_login_required
+def verify_email():
+    u = current_user()
+    if getattr(u, 'email_verified', False):
+        return redirect(url_for('home'))
+
+    if request.method == 'POST':
+        action = (request.form.get('action') or 'verify').strip()
+
+        if action == 'resend':
+            if _recent_otp_exists(u.id, 60):
+                flash('Please wait 60 seconds before requesting another code.', 'info')
+            else:
+                ok, err = _create_and_send_otp(u)
+                if ok:
+                    flash('A new verification code was sent to your email.', 'success')
+                else:
+                    print(f'⚠ resend OTP failed for {u.email}: {err}')
+                    flash('Could not send code right now. Please try again.', 'error')
+            return render_template('verify_email.html', user=u)
+
+        code = (request.form.get('code') or '').strip()
+        if not code:
+            flash('Please enter the 6-digit verification code.', 'error')
+            return render_template('verify_email.html', user=u)
+
+        otp_row = (
+            EmailOTP.query
+            .filter_by(user_id=u.id, used_at=None)
+            .order_by(EmailOTP.created_at.desc())
+            .first()
+        )
+        code_hash = hashlib.sha256(code.encode('utf-8')).hexdigest()
+
+        if (
+            not otp_row
+            or otp_row.expires_at < datetime.utcnow()
+            or not hmac.compare_digest(otp_row.code_hash, code_hash)
+        ):
+            flash('Invalid or expired verification code.', 'error')
+            return render_template('verify_email.html', user=u)
+
+        otp_row.used_at = datetime.utcnow()
+        u.email_verified = True
+        db.session.commit()
+
+        flash('Email verified! You can browse all posts now. Verify your student status on your profile to like, comment, repost, or chat.', 'success')
+        return redirect(url_for('home'))
+
+    return render_template('verify_email.html', user=u)
+
 
 @app.route('/login', methods=['GET', 'POST'])
 def login():
@@ -786,6 +1051,13 @@ def login():
             return render_template('login.html')
         session['user_id'] = u.id
         session.permanent = True
+
+        if u.role != 'admin' and not getattr(u, 'email_verified', False):
+            if not _recent_otp_exists(u.id, 60):
+                _create_and_send_otp(u)
+            flash('Please enter the verification code sent to your email.', 'info')
+            return redirect(url_for('verify_email'))
+
         return redirect(url_for('index'))
     return render_template('login.html')
 
@@ -799,16 +1071,17 @@ def logout():
 # ─────────────────────────────────────────────
 @app.route('/forgot-password', methods=['GET', 'POST'])
 def forgot_password():
-    # Already logged in? Send them home.
-    if session.get('user_id'):
+    u = current_user()
+    if u and getattr(u, 'email_verified', False):
         return redirect(url_for('index'))
 
     if request.method == 'POST':
         email = (request.form.get('email') or '').strip().lower()
 
-        # Same message regardless of whether the account exists
-        generic = ('If an account exists for that email, we sent a reset link. '
-                   'Check your inbox and spam folder.')
+        generic = (
+            'If an account exists for that email, we sent a 6-digit reset code. '
+            'Check your inbox and spam folder.'
+        )
 
         if not email or '@' not in email:
             flash('Please enter a valid email address.', 'error')
@@ -816,75 +1089,76 @@ def forgot_password():
 
         user = User.query.filter_by(email=email).first()
 
-        # Rate limit (also acts as a small anti-spam)
         if user and _recent_reset_exists(user.id):
-            flash('A reset link was already sent recently. Please check your email '
-                  'or try again in a few minutes.', 'info')
-            return render_template('forgot_password.html', email=email)
+            flash(
+                'A reset code was already sent recently. Please check your email '
+                'or try again in a few minutes.',
+                'info',
+            )
+            return redirect(url_for('reset_password', email=email))
 
         if user:
             try:
-                raw_token  = secrets.token_urlsafe(32)
-                token_hash = hashlib.sha256(raw_token.encode()).hexdigest()
+                raw_code = f'{secrets.randbelow(900000) + 100000}'
+                code_hash = hashlib.sha256(raw_code.encode('utf-8')).hexdigest()
                 expires_at = datetime.utcnow() + timedelta(
-                    minutes=PASSWORD_RESET_TOKEN_MINUTES)
+                    minutes=PASSWORD_RESET_TOKEN_MINUTES
+                )
 
-                # Invalidate any previous unused tokens for this user
                 PasswordResetToken.query.filter_by(
                     user_id=user.id, used_at=None
-                ).update({'used_at': datetime.utcnow()},
-                         synchronize_session=False)
+                ).update({'used_at': datetime.utcnow()}, synchronize_session=False)
 
                 db.session.add(PasswordResetToken(
                     user_id=user.id,
-                    token_hash=token_hash,
+                    token_hash=code_hash,
                     expires_at=expires_at,
                     requested_ip=client_ip(),
                 ))
                 db.session.commit()
 
-                base = APP_BASE_URL or request.host_url.rstrip('/')
-                reset_url = f"{base}{url_for('reset_password', token=raw_token)}"
-
-                ok, err = _send_password_reset_email(user.email, reset_url)
+                ok, err = _send_password_reset_code_email(user.email, raw_code)
                 if not ok:
-                    print(f'⚠ reset email failed for {user.email}: {err}')
+                    print(f'⚠ reset code email failed for {user.email}: {err}')
 
             except Exception as e:
                 print(f'⚠ forgot_password error: {e}')
                 db.session.rollback()
 
         flash(generic, 'success')
-        return render_template('forgot_password.html', email=email)
+        return redirect(url_for('reset_password', email=email))
 
     return render_template('forgot_password.html', email='')
 
 
+@app.route('/reset-password', methods=['GET', 'POST'])
 @app.route('/reset-password/<token>', methods=['GET', 'POST'])
-def reset_password(token):
+def reset_password(token=None):
     if session.get('user_id'):
         return redirect(url_for('index'))
 
-    if not token:
-        flash('Invalid reset link.', 'error')
-        return redirect(url_for('forgot_password'))
-
-    token_hash = hashlib.sha256(token.encode()).hexdigest()
-    row = PasswordResetToken.query.filter_by(token_hash=token_hash).first()
-
-    if not row or row.used_at is not None:
-        flash('This reset link is invalid or has already been used.', 'error')
-        return redirect(url_for('forgot_password'))
-
-    if row.expires_at < datetime.utcnow():
-        flash('This reset link has expired. Please request a new one.', 'error')
-        return redirect(url_for('forgot_password'))
+    prefill_email = (
+        request.args.get('email') or request.form.get('email') or ''
+    ).strip().lower()
+    prefill_code = (
+        request.form.get('code')
+        or request.form.get('otp')
+        or request.form.get('token')
+        or (token if token and token.isdigit() and len(token) == 6 else '')
+        or ''
+    ).strip()
 
     if request.method == 'POST':
+        email = prefill_email
+        code = prefill_code
         password = request.form.get('password') or ''
-        confirm  = request.form.get('confirm')  or ''
+        confirm = request.form.get('confirm') or ''
 
         errors = []
+        if not email or '@' not in email:
+            errors.append('Please enter the email address associated with your account.')
+        if not code or len(code) != 6 or not code.isdigit():
+            errors.append('Please enter the 6-digit reset code.')
         if len(password) < 6:
             errors.append('Password must be at least 6 characters.')
         if password != confirm:
@@ -893,18 +1167,32 @@ def reset_password(token):
         if errors:
             for e in errors:
                 flash(e, 'error')
-            return render_template('reset_password.html', token=token)
+            return render_template('reset_password.html', email=email, code=code)
 
-        user = db.session.get(User, row.user_id)
+        user = User.query.filter_by(email=email).first()
         if not user:
-            flash('Account not found.', 'error')
-            return redirect(url_for('forgot_password'))
+            flash('Invalid email or reset code.', 'error')
+            return render_template('reset_password.html', email=email, code=code)
 
-        # Set new password (hash, never reversible)
+        code_hash = hashlib.sha256(code.encode('utf-8')).hexdigest()
+        row = (
+            PasswordResetToken.query
+            .filter_by(user_id=user.id, used_at=None)
+            .order_by(PasswordResetToken.created_at.desc())
+            .first()
+        )
+
+        if not row or not hmac.compare_digest(row.token_hash, code_hash):
+            flash('Invalid reset code.', 'error')
+            return render_template('reset_password.html', email=email, code=code)
+
+        if row.expires_at < datetime.utcnow():
+            flash('This reset code has expired. Please request a new one.', 'error')
+            return render_template('reset_password.html', email=email, code=code)
+
         user.password_hash = generate_password_hash(password)
-        row.used_at        = datetime.utcnow()
+        row.used_at = datetime.utcnow()
 
-        # Kill any other outstanding tokens for this user
         PasswordResetToken.query.filter(
             PasswordResetToken.user_id == user.id,
             PasswordResetToken.used_at.is_(None),
@@ -913,26 +1201,47 @@ def reset_password(token):
 
         db.session.commit()
 
-        # FIX: don't auto-login from an emailed link — make them sign in
         session.clear()
         flash('Password reset successful. Please sign in with your new password.', 'success')
         return redirect(url_for('login'))
 
-    return render_template('reset_password.html', token=token)
+    return render_template('reset_password.html', email=prefill_email, code=prefill_code)
+
+
+@app.route('/resend-otp', methods=['POST'])
+def resend_otp():
+    u = current_user()
+    if not u:
+        data = request.get_json(silent=True) or {}
+        req_email = (data.get('email') or request.form.get('email') or '').strip().lower()
+        if req_email:
+            u = User.query.filter_by(email=req_email).first()
+    if not u:
+        return jsonify({'error': 'Session expired. Please sign in again.'}), 401
+    if getattr(u, 'email_verified', False):
+        return jsonify({'message': 'Email is already verified.'}), 200
+    if _recent_otp_exists(u.id, 60):
+        return jsonify({'error': 'Please wait 60 seconds before requesting another code.'}), 429
+    ok, err = _create_and_send_otp(u)
+    if not ok:
+        print(f'⚠ resend_otp failed for {u.email}: {err}')
+        return jsonify({'error': 'Could not send code right now. Please try again.'}), 500
+    return jsonify({'message': 'A new verification code has been sent.'}), 200
 
 # ─────────────────────────────────────────────
-# VERIFICATION
+# VERIFICATION (AI screening + human admin approval)
 # ─────────────────────────────────────────────
 @app.route('/verify', methods=['GET', 'POST'])
-@session_login_required
+@login_required_browse
 def verify():
     u = current_user()
     if u.verification_status == 'verified':
-        return redirect(url_for('home'))
-    if u.verification_status == 'pending':
-        return redirect(url_for('pending'))
+        return redirect(url_for('me'))
+
+    existing_v = StudentVerification.query.filter_by(user_id=u.id).first()
 
     if request.method == 'POST':
+        legal_name = (request.form.get('legal_name') or u.full_name or '').strip()
         matric = request.form.get('matric_no', '').strip()
         faculty = request.form.get('faculty', '').strip()
         department = request.form.get('department', '').strip()
@@ -941,49 +1250,75 @@ def verify():
         file = request.files.get('admission_letter')
 
         errors = []
+        if not legal_name: errors.append('Full legal name (as shown on your ID or admission letter) is required')
         if not matric: errors.append('Matric number required')
         if not faculty: errors.append('Faculty required')
         if not department: errors.append('Department required')
         if not level: errors.append('Level required')
         if not year: errors.append('Admission year required')
-        if not file or file.filename == '': errors.append('Admission letter required')
+        if not file or file.filename == '': errors.append('Student ID or admission letter required')
 
         if errors:
             for e in errors: flash(e, 'error')
-            return render_template('verify.html', form=request.form)
+            return render_template('verify.html', form=request.form, user=u, verification=existing_v)
 
         if not allowed_file(file.filename):
             flash('Only PNG, JPG, JPEG, WEBP, or PDF allowed', 'error')
-            return render_template('verify.html', form=request.form)
+            return render_template('verify.html', form=request.form, user=u, verification=existing_v)
 
         existing_by_matric = StudentVerification.query.filter_by(matric_no=matric).first()
-        existing_by_user   = StudentVerification.query.filter_by(user_id=u.id).first()
-
         if existing_by_matric and existing_by_matric.user_id != u.id:
             flash('This matric number is already registered', 'error')
-            return render_template('verify.html', form=request.form)
+            return render_template('verify.html', form=request.form, user=u, verification=existing_v)
 
         file_bytes = file.read()
         local_name = secure_filename(f"verify_{u.id}_{int(datetime.utcnow().timestamp())}_{file.filename}")
         local_path = os.path.join(app.config['UPLOAD_FOLDER'], local_name)
 
+        ai_passed = True
+        ai_reason = ''
+        ai_screening_payload = {}
+        score = 0
+        flags = []
+
         try:
             with open(local_path, 'wb') as fh:
                 fh.write(file_bytes)
             try:
-                # Lazy import — heavy ML deps only loaded here
-                from ai_check import analyze_image
-                score, flags = analyze_image(local_path)
+                import ai_check
+                if hasattr(ai_check, 'screen_verification_doc'):
+                    screening = ai_check.screen_verification_doc(
+                        local_path, full_name=legal_name, matric_no=matric
+                    )
+                    ai_passed = bool(screening.get('passed', False))
+                    ai_reason = (screening.get('reason') or '').strip()
+                    score = float(screening.get('ai_score', 0) or 0)
+                    flags = list(screening.get('flags') or [])
+                    ai_screening_payload = screening
+                else:
+                    score, flags = ai_check.analyze_image(local_path)
+                    if score >= 75:
+                        ai_passed = False
+                        ai_reason = f'Document appears AI-generated or edited ({int(score)}%).'
+                    else:
+                        ai_passed = True
+                        ai_reason = 'AI image check passed — awaiting admin review.'
+                    ai_screening_payload = {
+                        'passed': ai_passed,
+                        'reason': ai_reason,
+                        'ai_score': score,
+                        'flags': flags,
+                    }
             except Exception as e:
-                print(f'⚠ analyze_image failed: {e}')
-                score, flags = 0, []
+                print(f'⚠ ai_check failed: {e}')
+                ai_passed = True
+                ai_reason = 'Automated AI check unavailable — queued for manual admin review.'
+                ai_screening_payload = {'passed': True, 'reason': ai_reason, 'error': str(e)}
         finally:
-            try: os.remove(local_path)
-            except OSError: pass
-
-        if score >= 75:
-            flash(f'Upload rejected — appears AI-generated ({int(score)}%). Please upload a real photo.', 'error')
-            return render_template('verify.html', form=request.form)
+            try:
+                os.remove(local_path)
+            except OSError:
+                pass
 
         class _TmpFile:
             def __init__(self, filename, content_type, data):
@@ -998,34 +1333,61 @@ def verify():
                 return self._data
 
         tmp = _TmpFile(file.filename, file.content_type, file_bytes)
-        # FIX: admission letters go to the private bucket when configured
         file_url = save_upload(tmp, f'verify{u.id}', private=True)
 
         if not file_url:
             flash(f'Upload failed — {_last_upload_error or "please try again"}', 'error')
-            return render_template('verify.html', form=request.form)
+            return render_template('verify.html', form=request.form, user=u, verification=existing_v)
 
-        # Upload succeeded → now safe to remove the old one
-        old_path = existing_by_user.admission_letter_path if existing_by_user else None
-        if existing_by_user:
-            db.session.delete(existing_by_user)
+        old_path = existing_v.admission_letter_path if existing_v else None
+        if existing_v:
+            db.session.delete(existing_v)
             db.session.commit()
 
-        v = StudentVerification(user_id=u.id, matric_no=matric, faculty=faculty,
-                                department=department, level=level, admission_year=year,
-                                admission_letter_path=file_url, status='pending',
-                                ai_score=score, ai_flags=json.dumps(flags))
+        # Store legal name on User.full_name for verification records; display uses nickname if set
+        u.full_name = legal_name
+
+        # If AI check declined, record status='rejected' + exact reason so both admin and student see why,
+        # while still letting admin override/approve in the admin panel.
+        # If AI check passed, status stays 'pending' until human admin approves.
+        ver_status = 'pending' if ai_passed else 'rejected'
+        user_status = 'pending' if ai_passed else 'rejected'
+        decline_reason = None if ai_passed else (ai_reason or 'Document did not match your details.')
+
+        v = StudentVerification(
+            user_id=u.id,
+            matric_no=matric,
+            faculty=faculty,
+            department=department,
+            level=level,
+            admission_year=year,
+            admission_letter_path=file_url,
+            status=ver_status,
+            rejection_reason=decline_reason,
+            ai_score=score,
+            ai_flags=json.dumps(flags),
+        )
+        if hasattr(v, 'ai_screening'):
+            v.ai_screening = json.dumps(ai_screening_payload)
+
         db.session.add(v)
-        u.verification_status = 'pending'
+        u.verification_status = user_status
         db.session.commit()
+
         if old_path:
             delete_upload(old_path)
-        return redirect(url_for('pending'))
 
-    return render_template('verify.html', form={})
+        if not ai_passed:
+            flash(f'Verification declined by automated review: {decline_reason}', 'error')
+            return redirect(url_for('me'))
+
+        flash('Document passed AI screening and is now awaiting final admin approval.', 'success')
+        return redirect(url_for('me'))
+
+    return render_template('verify.html', form={}, user=u, verification=existing_v)
 
 @app.route('/pending')
-@session_login_required
+@login_required_browse
 def pending():
     u = current_user()
     if u.verification_status == 'verified':
@@ -1034,12 +1396,14 @@ def pending():
     return render_template('pending.html', user=u, verification=v)
 
 # ─────────────────────────────────────────────
-# HOME
+# HOME (browse-only for email-verified users; full access once student-verified)
 # ─────────────────────────────────────────────
 @app.route('/home')
-@verified_required
+@login_required_browse
 def home():
-    return render_template('home.html', user=current_user())
+    u = current_user()
+    can_interact = (u.role == 'admin' or u.verification_status == 'verified')
+    return render_template('home.html', user=u, can_interact=can_interact)
 
 @app.route('/community-guidelines')
 def community_guidelines():
@@ -1062,7 +1426,7 @@ def serialize_post(p, me_id, like_count=None, comment_count=None,
     if p.anonymous:
         author, avatar, user_id = 'Anonymous Student', None, None
     else:
-        author = p.author.full_name
+        author = _user_display_name(p.author)
         avatar = user_avatar(p.author)
         user_id = p.author.id
 
@@ -1105,7 +1469,7 @@ def _batch_post_counts(post_ids, me_id):
     return like_map, cmt_map, liked_ids, reposted_ids
 
 @app.route('/api/feed')
-@verified_required
+@login_required_browse
 def api_feed():
     me = current_user()
     f = request.args.get('filter', 'all')
@@ -1137,7 +1501,6 @@ def api_feed():
     elif f in ('gist', 'parties', 'market', 'assign'):
         q = q.filter_by(tag=f)
 
-    # FIX: score a bigger recent pool (200), THEN keep the top 30.
     posts = q.limit(200).all()
 
     now = datetime.utcnow()
@@ -1181,7 +1544,6 @@ def api_create_post():
         image = request.files.get('image')
         image_path = None
 
-        # ── BULLYING FILTER ──
         if content and contains_bullying(content):
             _log_blocked(current_user().id, 'post', content)
             return jsonify({
@@ -1201,7 +1563,6 @@ def api_create_post():
         tag = d.get('tag') or ('anon' if anon else 'gist')
         image_path = None
 
-        # ── BULLYING FILTER ──
         if content and contains_bullying(content):
             _log_blocked(current_user().id, 'post', content)
             return jsonify({
@@ -1273,11 +1634,9 @@ def api_comments(pid):
             if parent_id and not Comment.query.filter_by(id=parent_id, post_id=pid).first():
                 parent_id = None
 
-        # ── EMPTY CHECK ──
         if not content:
             return jsonify({'error': 'Empty'}), 400
 
-        # ── BULLYING FILTER ──
         if contains_bullying(content):
             _log_blocked(me.id, 'comment', content)
             return jsonify({
@@ -1291,7 +1650,6 @@ def api_comments(pid):
         ))
         db.session.commit()
 
-    # ── FETCH (runs for GET, and after successful POST) ──
     all_c = (Comment.query
              .filter_by(post_id=pid)
              .order_by(Comment.created_at.asc())
@@ -1302,7 +1660,7 @@ def api_comments(pid):
     for c in all_c:
         item = {
             'id': c.id,
-            'author': 'Anonymous' if c.anonymous else c.user.full_name,
+            'author': 'Anonymous' if c.anonymous else _user_display_name(c.user),
             'anonymous': c.anonymous,
             'avatar': None if c.anonymous else user_avatar(c.user),
             'content': c.content,
@@ -1325,7 +1683,7 @@ def api_comments(pid):
 # POST VIEWS + REPOSTS
 # ─────────────────────────────────────────────
 @app.route('/api/posts/<int:pid>/view', methods=['POST'])
-@verified_required
+@login_required_browse
 def api_post_view(pid):
     p = Post.query.get_or_404(pid)
     p.views = (p.views or 0) + 1
@@ -1361,9 +1719,11 @@ def uploaded_file(filename):
 ALLOWED_VIDEO_EXT = {'mp4', 'mov', 'avi', 'webm', 'mkv'}
 
 @app.route('/videos')
-@verified_required
+@login_required_browse
 def video_feed():
-    return render_template('video_feed.html', user=current_user())
+    u = current_user()
+    can_interact = (u.role == 'admin' or u.verification_status == 'verified')
+    return render_template('video_feed.html', user=u, can_interact=can_interact)
 
 
 def serialize_video(v, me_id, liked=False, saved=False, reposted=False):
@@ -1375,7 +1735,7 @@ def serialize_video(v, me_id, liked=False, saved=False, reposted=False):
         'hashtags': v.hashtags.split(',') if v.hashtags else [],
         'tagged': [{
             'id': t.user.id,
-            'name': t.user.full_name,
+            'name': _user_display_name(t.user),
             'avatar': user_avatar(t.user),
         } for t in v.tags if t.user],
         'music': v.music,
@@ -1386,7 +1746,7 @@ def serialize_video(v, me_id, liked=False, saved=False, reposted=False):
         'saves': v.saves_count or 0,
         'reposts': v.reposts_count or 0,
         'reposted': reposted,
-        'author': v.author.full_name,
+        'author': _user_display_name(v.author),
         'author_id': v.author.id,
         'author_avatar': user_avatar(v.author),
         'liked': liked,
@@ -1397,7 +1757,7 @@ def serialize_video(v, me_id, liked=False, saved=False, reposted=False):
 
 
 @app.route('/api/videos')
-@verified_required
+@login_required_browse
 def api_videos():
     me = current_user()
     page = request.args.get('page', 1, type=int)
@@ -1447,7 +1807,7 @@ def api_videos():
     ])
 
 @app.route('/api/videos/trending-hashtags')
-@verified_required
+@login_required_browse
 def api_videos_trending_hashtags():
     videos = (VideoPost.query
               .filter_by(is_draft=False, is_hidden=False)
@@ -1484,7 +1844,6 @@ def api_video_upload():
     tagged_raw = (request.form.get('tagged_user_ids') or '').strip()
     is_draft = (request.form.get('draft') or 'false').lower() == 'true'
 
-    # Also run the community-guidelines filter on captions
     if caption and contains_bullying(caption):
         _log_blocked(me.id, 'video_caption', caption)
         return jsonify({
@@ -1512,7 +1871,6 @@ def api_video_upload():
     db.session.add(v)
     db.session.flush()
 
-    # ── Tag people ──
     if tagged_raw:
         for uid_str in tagged_raw.split(','):
             try:
@@ -1625,7 +1983,6 @@ def api_video_comments(vid):
         if not content:
             return jsonify({'error': 'Empty'}), 400
 
-        # FIX: same bullying filter as post comments
         if contains_bullying(content):
             _log_blocked(me.id, 'video_comment', content)
             return jsonify({
@@ -1654,7 +2011,7 @@ def api_video_comments(vid):
     for c in all_c:
         item = {
             'id': c.id,
-            'author': 'Anonymous' if c.anonymous else c.user.full_name,
+            'author': 'Anonymous' if c.anonymous else _user_display_name(c.user),
             'anonymous': c.anonymous,
             'avatar': None if c.anonymous else user_avatar(c.user),
             'content': c.content,
@@ -1675,7 +2032,7 @@ def api_video_comments(vid):
 
 
 @app.route('/api/videos/<int:vid>/view', methods=['POST'])
-@verified_required
+@login_required_browse
 def api_video_view(vid):
     v = VideoPost.query.get_or_404(vid)
     v.views = (v.views or 0) + 1
@@ -1704,7 +2061,7 @@ def api_video_report(vid):
 # MARKETPLACE
 # ─────────────────────────────────────────────
 @app.route('/market')
-@verified_required
+@login_required_browse
 def market():
     return render_template('market.html', user=current_user())
 
@@ -1721,7 +2078,7 @@ def serialize_listing(l, me_id):
         'price': l.price, 'category': l.category,
         'image': get_file_url(l.image_path),
         'sold': l.sold,
-        'seller': seller.full_name, 'seller_id': seller.id,
+        'seller': _user_display_name(seller), 'seller_id': seller.id,
         'seller_verified': seller.verification_status == 'verified',
         'seller_whatsapp': getattr(seller, 'whatsapp_number', '') or '',
         'mine': l.user_id == me_id, 'time': time_ago(l.created_at),
@@ -1854,7 +2211,6 @@ def buy_listing(listing_id):
 @app.route('/flutterwave/webhook', methods=['POST'])
 def flutterwave_webhook():
     incoming = request.headers.get('verif-hash', '')
-    # FIX: constant-time comparison
     if not FLW_WEBHOOK_HASH or not hmac.compare_digest(
             incoming.encode('utf-8'), FLW_WEBHOOK_HASH.encode('utf-8')):
         return 'invalid signature', 401
@@ -1880,8 +2236,6 @@ def flutterwave_webhook():
     if not listing or listing.sold:
         return 'ok', 200
 
-    # FIX: never trust the webhook body alone — re-verify with Flutterwave
-    # and make sure the amount/currency/reference really match this listing.
     if not tx_id or not FLW_SECRET_KEY:
         print(f'⚠ [FLW WEBHOOK] missing tx id / secret key for {ref}')
         return 'cannot verify', 400
@@ -1896,7 +2250,7 @@ def flutterwave_webhook():
         vdata = (vr.json() or {}).get('data') or {}
     except Exception as e:
         print(f'⚠ [FLW WEBHOOK] verify failed for {ref}: {e}')
-        return 'verify failed', 502   # non-2xx → Flutterwave will retry
+        return 'verify failed', 502
 
     try:
         paid = float(vdata.get('amount') or 0)
@@ -1926,7 +2280,6 @@ def flutterwave_webhook():
 
 @app.route('/cloudinary/webhook', methods=['POST'])
 def cloudinary_webhook():
-    # FIX: verify Cloudinary's signature so strangers can't POST fake results
     raw_body = request.get_data(as_text=True)
     timestamp = request.headers.get('X-Cld-Timestamp', '')
     signature = request.headers.get('X-Cld-Signature', '')
@@ -1946,7 +2299,7 @@ def cloudinary_webhook():
 
     mod = payload.get('moderation', {})
     public_id = payload.get('public_id')
-    status = mod.get('status')                 # approved / rejected / pending
+    status = mod.get('status')
     confidence = mod.get('data', {}).get('moderation_confidence', 0)
 
     v = VideoPost.query.filter_by(cloudinary_id=public_id).first()
@@ -2048,6 +2401,10 @@ def admin_ads_approve(pid):
         return redirect(url_for('admin_ads'))
 
     listing = payment.listing
+    if not listing:
+        flash('Associated listing no longer exists', 'error')
+        return redirect(url_for('admin_ads'))
+
     if listing.featured_until and listing.featured_until > datetime.utcnow():
         base = listing.featured_until
     else:
@@ -2199,7 +2556,7 @@ def _allowed_pq(filename):
 
 
 @app.route('/past-questions')
-@verified_required
+@login_required_browse
 def past_questions():
     return render_template('past_questions.html', user=current_user())
 
@@ -2216,7 +2573,7 @@ def serialize_pq(p, include_path=False):
         'file_name':   p.file_name or '',
         'file_size':   p.file_size or 0,
         'downloads':   p.downloads or 0,
-        'uploader':    p.uploader.full_name if p.uploader else 'Unknown',
+        'uploader':    _user_display_name(p.uploader) if p.uploader else 'Unknown',
         'approved':    bool(p.approved),
         'time':        time_ago(p.created_at),
     }
@@ -2230,7 +2587,6 @@ def serialize_pq(p, include_path=False):
 def api_past_questions():
     me = current_user()
 
-    # ── POST: upload ──
     if request.method == 'POST':
         course_code  = (request.form.get('course_code')  or '').strip().upper()
         course_title = (request.form.get('course_title') or '').strip()
@@ -2269,7 +2625,6 @@ def api_past_questions():
         return jsonify({'ok': True, 'pending': True,
                         'message': 'Submitted — an admin will review it shortly.'})
 
-    # ── GET: search ──
     q = PastQuestion.query.filter_by(approved=True)
 
     course = (request.args.get('course') or '').strip().upper()
@@ -2314,7 +2669,7 @@ def api_pq_mine():
 # EVENTS
 # ─────────────────────────────────────────────
 @app.route('/parties')
-@verified_required
+@login_required_browse
 def parties():
     return render_template('parties.html', user=current_user())
 
@@ -2359,7 +2714,7 @@ def serialize_event(e, me_id):
         'starts_at': e.starts_at.isoformat(),
         'starts_label': e.starts_at.strftime('%a, %b %d · %I:%M %p'),
         'image': get_file_url(e.image_path),
-        'host': e.host.full_name, 'host_id': e.host.id,
+        'host': _user_display_name(e.host), 'host_id': e.host.id,
         'rsvp_count': len(e.rsvps), 'going': going, 'mine': e.user_id == me_id,
     }
 
@@ -2380,7 +2735,7 @@ def api_event_rsvp(eid):
 # CHAT
 # ─────────────────────────────────────────────
 @app.route("/chat")
-@session_login_required
+@verified_required
 def chat():
     u = current_user()
     return render_template("chat.html", user=u, me_id=u.id if u else None)
@@ -2396,7 +2751,7 @@ def serialize_room_for(r, me, unread_count=0):
         other_last_seen = None
     else:
         other = next((m.user for m in r.members if m.user_id != me.id), None)
-        display_name = other.full_name if other else 'Unknown'
+        display_name = _user_display_name(other) if other else 'Unknown'
         avatar = user_avatar(other) if other else None
         other_user_id = other.id if other else None
         other_online = bool(other and other.id in _online_users)
@@ -2418,10 +2773,6 @@ def serialize_room_for(r, me, unread_count=0):
         'last_seen': other_last_seen,
     }
 
-# ─────────────────────────────────────────────
-# CHAT ROOMS & MESSAGES
-# ─────────────────────────────────────────────
-
 @app.route('/api/chat/rooms', methods=['GET'])
 @verified_required
 def api_chat_rooms_list():
@@ -2439,7 +2790,6 @@ def api_chat_rooms_list():
     if not rooms:
         return jsonify([])
 
-    # ── HIDE DMs WHERE EITHER SIDE HAS BLOCKED THE OTHER (one query, not one per room) ──
     blocked = _blocked_ids(me.id)
     visible = []
     for r in rooms:
@@ -2484,11 +2834,9 @@ def api_chat_messages(rid):
         abort(403)
     room = ChatRoom.query.get_or_404(rid)
 
-    # ── ENFORCE BLOCK FOR DMs ──
     if _dm_blocked_for(room, me.id):
         return jsonify({'error': 'This conversation is unavailable.'}), 403
 
-    # ── SEND A MESSAGE ──
     if request.method == 'POST':
         d = request.get_json() or {}
         content = (d.get('content') or '').strip()
@@ -2504,13 +2852,12 @@ def api_chat_messages(rid):
         db.session.add(msg)
         db.session.commit()
 
-        # FIX: same event name + room name the socket handlers use ('message' → 'room_<id>')
         socketio.emit('message', {
             'room_id': rid,
             'id': msg.id,
             'content': msg.content,
             'user_id': msg.user_id,
-            'author': me.full_name,
+            'author': _user_display_name(me),
             'avatar': user_avatar(me),
             'time': msg.created_at.strftime('%I:%M %p'),
             'created_at': msg.created_at.isoformat(),
@@ -2519,15 +2866,14 @@ def api_chat_messages(rid):
 
         return jsonify({
             'id': msg.id, 'content': msg.content, 'user_id': msg.user_id,
-            'author': me.full_name, 'avatar': user_avatar(me),
+            'author': _user_display_name(me), 'avatar': user_avatar(me),
             'mine': True, 'time': msg.created_at.strftime('%I:%M %p'),
             'created_at': msg.created_at.isoformat(), 'read_at': None
         })
 
-    # ── FETCH MESSAGES ──
     return jsonify([{
         'id': m.id, 'content': m.content, 'user_id': m.user_id,
-        'author': m.user.full_name, 'avatar': user_avatar(m.user),
+        'author': _user_display_name(m.user), 'avatar': user_avatar(m.user),
         'mine': m.user_id == me.id,
         'time': m.created_at.strftime('%I:%M %p'),
         'created_at': m.created_at.isoformat(),
@@ -2539,7 +2885,6 @@ def api_chat_messages(rid):
 @verified_required
 def api_chat_read(rid):
     me = current_user()
-    # FIX: only members may mark a room as read
     if not ChatMember.query.filter_by(room_id=rid, user_id=me.id).first():
         abort(403)
     ChatMessage.query.filter(
@@ -2555,7 +2900,6 @@ def api_chat_read(rid):
 @verified_required
 def api_chat_unread(rid):
     me = current_user()
-    # FIX: only members may query a room
     if not ChatMember.query.filter_by(room_id=rid, user_id=me.id).first():
         abort(403)
     count = (ChatMessage.query
@@ -2584,7 +2928,6 @@ def api_chat_total_unread():
 # ─────────────────────────────────────────────
 # GROUPS, DMS, AND USER LIST
 # ─────────────────────────────────────────────
-
 @app.route('/api/chat/group', methods=['POST'])
 @verified_required
 def api_chat_group_create():
@@ -2592,7 +2935,6 @@ def api_chat_group_create():
     d = request.get_json() or {}
     name = (d.get('name') or '').strip()[:80]
 
-    # FIX: coerce IDs to ints so '5' and 5 are never treated as different users
     try:
         member_ids = {int(x) for x in (d.get('member_ids') or [])}
     except (TypeError, ValueError):
@@ -2606,7 +2948,6 @@ def api_chat_group_create():
     if len(member_ids) > 100:
         return jsonify({'error': 'Groups are limited to 100 members'}), 400
 
-    # Only verified, non-blocked users can be added
     blocked = _blocked_ids(me.id)
     valid_ids = {
         row[0] for row in db.session.query(User.id).filter(
@@ -2640,7 +2981,6 @@ def api_chat_dm_open(user_id):
     if target.verification_status != 'verified':
         return jsonify({'error': 'User not verified'}), 403
 
-    # ── CANNOT OPEN A DM IF EITHER SIDE HAS BLOCKED THE OTHER ──
     if _is_blocked_between(me.id, user_id):
         return jsonify({'error': 'Cannot start a conversation with this user.'}), 403
 
@@ -2649,7 +2989,7 @@ def api_chat_dm_open(user_id):
     if existing:
         return jsonify(serialize_room_for(existing, me))
 
-    room = ChatRoom(name=target.full_name, is_group=False, dm_key=key)
+    room = ChatRoom(name=_user_display_name(target), is_group=False, dm_key=key)
     db.session.add(room)
     db.session.flush()
     db.session.add(ChatMember(room_id=room.id, user_id=me.id))
@@ -2673,7 +3013,7 @@ def api_chat_users():
 
     return jsonify([{
         'id': u.id,
-        'full_name': u.full_name,
+        'full_name': _user_display_name(u),
         'avatar': user_avatar(u)
     } for u in users if u.id not in blocked][:50])
 
@@ -2685,7 +3025,7 @@ def api_block_user(uid):
     if uid == me:
         return jsonify({'error': 'You cannot block yourself'}), 400
 
-    target = User.query.get_or_404(uid)
+    User.query.get_or_404(uid)
 
     existing = UserBlock.query.filter_by(blocker_id=me, blocked_id=uid).first()
     if existing:
@@ -2727,7 +3067,7 @@ def api_me_blocked():
         if not u:
             continue
         out.append({
-            'id': u.id, 'name': u.full_name, 'avatar': user_avatar(u),
+            'id': u.id, 'name': _user_display_name(u), 'avatar': user_avatar(u),
             'blocked_at': b.created_at.isoformat(),
         })
     return jsonify(out)
@@ -2745,7 +3085,7 @@ def api_report_user(uid):
     if uid == me:
         return jsonify({'error': 'You cannot report yourself'}), 400
 
-    target = User.query.get_or_404(uid)
+    User.query.get_or_404(uid)
     d = request.get_json() or {}
     reason  = (d.get('reason')  or '').strip()
     context = (d.get('context') or '').strip()
@@ -2791,9 +3131,10 @@ def api_users_search():
     def matches(u):
         if u.id in blocked:
             return False
-        name = (u.full_name or '').lower()
+        name = _user_display_name(u).lower()
+        full = (u.full_name or '').lower()
         email = (u.email or '').lower()
-        if q in name: return True
+        if q in name or q in full: return True
         if any(w.startswith(q) for w in name.split()): return True
         if q in email: return True
         local = email.split('@')[0] if '@' in email else ''
@@ -2801,20 +3142,23 @@ def api_users_search():
         return False
 
     matched = [u for u in candidates if matches(u)][:20]
+    if not matched:
+        return jsonify([])
 
-    result = []
-    for u in matched:
-        key = dm_key_for(me, u.id)
-        existing = ChatRoom.query.filter_by(dm_key=key).first()
-        result.append({
-            'id': u.id, 'name': u.full_name, 'email': u.email,
-            'avatar': user_avatar(u),
-            'existing_room_id': existing.id if existing else None,
-        })
-    return jsonify(result)
+    keys = [dm_key_for(me, u.id) for u in matched]
+    existing_rooms = {
+        r.dm_key: r.id
+        for r in ChatRoom.query.filter(ChatRoom.dm_key.in_(keys)).all()
+    }
+
+    return jsonify([{
+        'id': u.id, 'name': _user_display_name(u), 'email': u.email,
+        'avatar': user_avatar(u),
+        'existing_room_id': existing_rooms.get(dm_key_for(me, u.id)),
+    } for u in matched])
 
 @app.route('/api/search')
-@verified_required
+@login_required_browse
 def api_search():
     me = current_user()
     q = (request.args.get('q') or '').strip()
@@ -2829,12 +3173,12 @@ def api_search():
         User.verification_status == 'verified',
         User.role != 'admin',
     ).limit(200).all():
-        name = (u.full_name or '').lower()
+        name = _user_display_name(u).lower()
         email = (u.email or '').lower()
         if q_lower in name or any(w.startswith(q_lower) for w in name.split()) or q_lower in email:
             v = u.verification
             people.append({
-                'id': u.id, 'name': u.full_name, 'avatar': user_avatar(u),
+                'id': u.id, 'name': _user_display_name(u), 'avatar': user_avatar(u),
                 'department': v.department if v else '',
                 'level': v.level if v else '',
             })
@@ -2857,7 +3201,7 @@ def api_search():
         posts.append({
             'id': p.id,
             'snippet': p.content[:80] + ('…' if len(p.content) > 80 else ''),
-            'author': 'Anonymous' if p.anonymous else p.author.full_name,
+            'author': 'Anonymous' if p.anonymous else _user_display_name(p.author),
             'time': time_ago(p.created_at),
             'anonymous': p.anonymous,
         })
@@ -2890,14 +3234,14 @@ def api_users():
     users = User.query.filter(User.id != me, User.verification_status == 'verified')\
         .limit(200).all()
     return jsonify([{
-        'id': u.id, 'name': u.full_name, 'email': u.email, 'avatar': user_avatar(u),
+        'id': u.id, 'name': _user_display_name(u), 'email': u.email, 'avatar': user_avatar(u),
     } for u in users])
 
 # ─────────────────────────────────────────────
 # PROFILE
 # ─────────────────────────────────────────────
 @app.route('/me')
-@verified_required
+@login_required_browse
 def me():
     u = current_user()
     v = StudentVerification.query.filter_by(user_id=u.id).first()
@@ -2913,12 +3257,14 @@ def me():
                            avatar=user_avatar(u))
 
 @app.route('/api/me', methods=['PATCH'])
-@verified_required
+@login_required_browse
 def api_me_update():
     u = current_user()
     d = request.get_json() or {}
     if 'full_name' in d and d['full_name'].strip():
         u.full_name = d['full_name'].strip()[:120]
+    if 'nickname' in d and hasattr(u, 'nickname'):
+        u.nickname = (d['nickname'] or '').strip()[:60]
     if 'bio' in d:
         u.bio = (d['bio'] or '')[:200]
     if 'whatsapp_number' in d:
@@ -2927,12 +3273,14 @@ def api_me_update():
     return jsonify({
         'ok': True,
         'full_name': u.full_name,
+        'nickname': getattr(u, 'nickname', '') or '',
+        'display_name': _user_display_name(u),
         'bio': u.bio,
         'whatsapp_number': getattr(u, 'whatsapp_number', '') or '',
     })
 
 @app.route('/api/me/videos')
-@verified_required
+@login_required_browse
 def api_my_videos():
     me = current_user()
     videos = (VideoPost.query
@@ -2974,7 +3322,7 @@ def api_video_likers(vid):
             continue
         out.append({
             'id': u.id,
-            'name': u.full_name,
+            'name': _user_display_name(u),
             'avatar': user_avatar(u),
             'time': time_ago(l.created_at),
         })
@@ -2982,7 +3330,7 @@ def api_video_likers(vid):
 
 
 @app.route('/api/notifications')
-@verified_required
+@login_required_browse
 def api_notifications():
     me = current_user()
     rows = (Notification.query
@@ -2991,7 +3339,7 @@ def api_notifications():
             .limit(50).all())
     return jsonify([{
         'id': n.id,
-        'actor': n.actor.full_name if n.actor else 'Someone',
+        'actor': _user_display_name(n.actor) if n.actor else 'Someone',
         'actor_avatar': user_avatar(n.actor) if n.actor else None,
         'type': n.type,
         'preview': n.preview or '',
@@ -3001,7 +3349,7 @@ def api_notifications():
 
 
 @app.route('/api/notifications/unread-count')
-@verified_required
+@login_required_browse
 def api_notifications_unread():
     me = current_user()
     c = Notification.query.filter_by(user_id=me.id, read_at=None).count()
@@ -3009,7 +3357,7 @@ def api_notifications_unread():
 
 
 @app.route('/api/notifications/read', methods=['POST'])
-@verified_required
+@login_required_browse
 def api_notifications_read():
     me = current_user()
     Notification.query.filter_by(user_id=me.id, read_at=None)\
@@ -3018,7 +3366,7 @@ def api_notifications_read():
     return jsonify({'ok': True})
 
 @app.route('/api/me/posts')
-@verified_required
+@login_required_browse
 def api_my_posts():
     me = current_user()
     posts = Post.query.options(joinedload(Post.author))\
@@ -3035,7 +3383,7 @@ def api_my_posts():
     ])
 
 @app.route('/api/me/picture', methods=['POST'])
-@verified_required
+@login_required_browse
 def api_me_picture():
     u = current_user()
     file = request.files.get('picture')
@@ -3058,7 +3406,7 @@ def api_me_picture():
     return jsonify({'ok': True, 'avatar': user_avatar(u)})
 
 @app.route('/api/me/picture', methods=['DELETE'])
-@verified_required
+@login_required_browse
 def api_me_picture_delete():
     u = current_user()
     if u.profile_picture_path:
@@ -3069,7 +3417,7 @@ def api_me_picture_delete():
     return jsonify({'ok': True})
 
 @app.route('/api/users/<int:uid>/preview')
-@verified_required
+@login_required_browse
 def api_user_preview(uid):
     me = current_user()
     if uid == me.id:
@@ -3109,7 +3457,7 @@ def api_user_preview(uid):
 
     return jsonify({
         'id': target.id,
-        'name': target.full_name,
+        'name': _user_display_name(target),
         'avatar': user_avatar(target),
         'bio': target.bio or '',
         'department': v.department if v else '',
@@ -3137,7 +3485,7 @@ def connect():
 
 def serialize_connection_user(u, connection_status=None, connection_id=None):
     return {
-        'id': u.id, 'name': u.full_name, 'avatar': user_avatar(u),
+        'id': u.id, 'name': _user_display_name(u), 'avatar': user_avatar(u),
         'bio': u.bio or '',
         'department': u.verification.department if u.verification else '',
         'faculty': u.verification.faculty if u.verification else '',
@@ -3297,7 +3645,7 @@ def api_follow_status(uid):
 # PUBLIC USER PROFILE
 # ─────────────────────────────────────────────
 @app.route('/user/<int:uid>')
-@verified_required
+@login_required_browse
 def user_profile(uid):
     me = current_user()
     target = User.query.get_or_404(uid)
@@ -3327,7 +3675,7 @@ def user_profile(uid):
                            avatar=user_avatar(target))
 
 @app.route('/api/user/<int:uid>/posts')
-@verified_required
+@login_required_browse
 def api_user_posts(uid):
     me = current_user().id
     posts = Post.query.options(joinedload(Post.author))\
@@ -3344,10 +3692,8 @@ def api_user_posts(uid):
         for p in posts
     ])
 
-# FIX: these two used the Connection table while the profile counts use Follow,
-# so the numbers never matched. Both now read from Follow.
 @app.route('/api/me/following')
-@verified_required
+@login_required_browse
 def api_me_following():
     me = current_user().id
     users = (User.query
@@ -3357,7 +3703,7 @@ def api_me_following():
     return jsonify([serialize_connection_user(u, 'following') for u in users])
 
 @app.route('/api/me/followers')
-@verified_required
+@login_required_browse
 def api_me_followers():
     me = current_user().id
     users = (User.query
@@ -3379,7 +3725,6 @@ def admin_login():
     if request.method == 'POST':
         ip = client_ip()
 
-        # FIX: brute-force protection
         if _admin_rate_limited(ip):
             flash('Too many failed attempts. Try again in 15 minutes.', 'error')
             return render_template('admin_login.html'), 429
@@ -3394,7 +3739,6 @@ def admin_login():
             flash('Invalid admin email or password', 'error')
             return render_template('admin_login.html')
 
-        # FIX: constant-time comparison for the admin key
         expected_key = str(app.config.get('ADMIN_KEY') or '')
         if not expected_key or not hmac.compare_digest(
                 admin_key.encode('utf-8'), expected_key.encode('utf-8')):
@@ -3433,7 +3777,6 @@ def admin_view():
               .order_by(StudentVerification.reviewed_at.desc())
               .limit(20).all())
 
-    # ── Badge counts for the header action buttons ──
     pending_videos = (VideoPost.query
                       .filter(VideoPost.moderation_status == 'flagged')
                       .count())
@@ -3444,7 +3787,6 @@ def admin_view():
                       .filter_by(status='pending')
                       .count())
 
-    # FIX: these two were passed to the template but never defined
     recent_reports = (UserReport.query
                       .order_by(UserReport.created_at.desc())
                       .limit(30).all())
@@ -3464,7 +3806,6 @@ def admin_view():
 
 app.add_url_rule(app.config['ADMIN_PATH'], 'admin', admin_view)
 
-# FIX: admin.html calls url_for('admin_report_action', ...) — this route didn't exist
 @app.route(app.config['ADMIN_PATH'] + '/reports/<int:rid>/<action>', methods=['POST'])
 def admin_report_action(rid, action):
     g = _admin_guard()
@@ -3495,6 +3836,7 @@ def admin_approve(vid):
 
     v = StudentVerification.query.get_or_404(vid)
     v.status = 'approved'
+    v.rejection_reason = None
     v.reviewed_at = datetime.utcnow()
     v.reviewed_by = u.id
     v.user.verification_status = 'verified'
@@ -3623,8 +3965,7 @@ def admin_video_delete(vid):
 def ws_connect():
     u = current_user()
     if not u:
-        print('[WS] connect: anonymous')
-        return
+        return False
 
     sid = request.sid
     with _online_lock:
@@ -3671,10 +4012,11 @@ def ws_join(data):
     rid = (data or {}).get('room_id')
     if not rid: return
     u = current_user()
-    if not u: return
-    if not ChatMember.query.filter_by(room_id=rid, user_id=u.id).first(): return
+    if not u or (u.role != 'admin' and u.verification_status != 'verified'):
+        return
+    if not ChatMember.query.filter_by(room_id=rid, user_id=u.id).first():
+        return
 
-    # FIX: don't let someone join a DM room once either side has blocked the other
     room = db.session.get(ChatRoom, rid)
     if not room or _dm_blocked_for(room, u.id):
         return
@@ -3693,6 +4035,9 @@ def ws_message(data):
     u = current_user()
     if not rid or not content or not u:
         return
+    if u.role != 'admin' and u.verification_status != 'verified':
+        emit('error_message', {'room_id': rid, 'error': 'Verify your student status to chat.'})
+        return
     if not ChatMember.query.filter_by(room_id=rid, user_id=u.id).first():
         return
 
@@ -3700,14 +4045,12 @@ def ws_message(data):
     if not room:
         return
 
-    # FIX: same block check as the REST route
     if _dm_blocked_for(room, u.id):
         emit('error_message', {'room_id': rid, 'error': 'This conversation is unavailable.'})
         return
 
     content = content[:2000]
 
-    # FIX: same bullying filter as the REST route
     if contains_bullying(content):
         _log_blocked(u.id, 'chat-ws', content)
         content = censor(content)
@@ -3721,7 +4064,7 @@ def ws_message(data):
         'id': msg.id,
         'content': msg.content,
         'user_id': u.id,
-        'author': u.full_name,
+        'author': _user_display_name(u),
         'avatar': user_avatar(u),
         'time': msg.created_at.strftime('%I:%M %p'),
         'created_at': msg.created_at.isoformat(),
@@ -3750,7 +4093,7 @@ def ws_message(data):
                  'unread': unread,
                  'unread_label': unread_label,
                  'from_user_id': u.id,
-                 'from_name': u.full_name,
+                 'from_name': _user_display_name(u),
                  'from_avatar': user_avatar(u),
              },
              to=f'user_{m.user_id}')
@@ -3759,19 +4102,19 @@ def ws_message(data):
 def ws_typing(data):
     rid = (data or {}).get('room_id')
     u = current_user()
-    if not rid or not u:
+    if not rid or not u or (u.role != 'admin' and u.verification_status != 'verified'):
         return
     if not ChatMember.query.filter_by(room_id=rid, user_id=u.id).first():
         return
     emit('typing',
-         {'room_id': rid, 'user_id': u.id, 'name': u.full_name},
+         {'room_id': rid, 'user_id': u.id, 'name': _user_display_name(u)},
          to=f'room_{rid}', include_self=False)
 
 @socketio.on('stop_typing')
 def ws_stop_typing(data):
     rid = (data or {}).get('room_id')
     u = current_user()
-    if not rid or not u:
+    if not rid or not u or (u.role != 'admin' and u.verification_status != 'verified'):
         return
     if not ChatMember.query.filter_by(room_id=rid, user_id=u.id).first():
         return
@@ -3783,7 +4126,7 @@ def ws_stop_typing(data):
 def ws_read(data):
     rid = (data or {}).get('room_id')
     u = current_user()
-    if not rid or not u:
+    if not rid or not u or (u.role != 'admin' and u.verification_status != 'verified'):
         return
     if not ChatMember.query.filter_by(room_id=rid, user_id=u.id).first():
         return
@@ -3814,8 +4157,8 @@ def api_debug_users():
         abort(404)
     users = User.query.all()
     return jsonify([{
-        'id': u2.id, 'name': u2.full_name, 'email': u2.email,
-        'role': u2.role, 'status': u2.verification_status,
+        'id': u2.id, 'name': u2.full_name, 'nickname': getattr(u2, 'nickname', '') or '',
+        'email': u2.email, 'role': u2.role, 'status': u2.verification_status,
         'has_picture': bool(u2.profile_picture_path),
         'whatsapp': getattr(u2, 'whatsapp_number', '') or '',
     } for u2 in users])
@@ -3823,7 +4166,6 @@ def api_debug_users():
 @app.route('/api/debug/supabase')
 @session_login_required
 def debug_supabase():
-    # FIX: was open to every logged-in user
     u = current_user()
     if not u or u.role != 'admin':
         abort(404)
@@ -3858,7 +4200,6 @@ def debug_supabase():
 @app.route('/api/debug/cloudinary')
 @session_login_required
 def debug_cloudinary():
-    # FIX: was open to every logged-in user
     u = current_user()
     if not u or u.role != 'admin':
         abort(404)
@@ -3872,7 +4213,6 @@ def debug_cloudinary():
         result['error'] = 'CLOUDINARY_CLOUD_NAME missing'
         return jsonify(result), 500
     try:
-        # Ping Cloudinary by fetching account usage
         usage = cloudinary.api.usage()
         result['plan'] = usage.get('plan', 'unknown')
         result['credits_used'] = usage.get('credits', {}).get('used_percent', 0)
@@ -3884,11 +4224,7 @@ def debug_cloudinary():
 # INIT — non-blocking, background thread
 # ─────────────────────────────────────────────
 def _ensure_admin():
-    """Create or update the admin user. Called once after DB is ready.
-
-    FIX: no more hardcoded fallback email/password. Set ADMIN_EMAIL and
-    ADMIN_PASSWORD as environment variables.
-    """
+    """Create or update the admin user. Called once after DB is ready."""
     admin_email = (os.environ.get('ADMIN_EMAIL') or '').strip().lower()
     admin_pass = os.environ.get('ADMIN_PASSWORD') or ''
 
@@ -3921,9 +4257,7 @@ def _ensure_admin():
 
 
 def _init_db():
-    """Runs in a background thread so gunicorn worker startup never blocks.
-    Railway healthcheck fires before this completes — that's fine because
-    /health doesn't touch the DB."""
+    """Runs in a background thread so gunicorn worker startup never blocks."""
     with app.app_context():
         for attempt in range(20):
             try:
@@ -3934,11 +4268,14 @@ def _init_db():
                 tables = set(insp.get_table_names())
                 wanted = {
                     'users': {
+                        'nickname':                'VARCHAR(60)',
                         'whatsapp_number':         'VARCHAR(20)',
                         'bio':                     'VARCHAR(200)',
                         'subaccount_code':         'VARCHAR(50)',
                         'paystack_recipient_code': 'VARCHAR(50)',
                         'last_seen':               'TIMESTAMP',
+                        'email_verified':          'BOOLEAN',
+                        'last_digest_sent_at':     'TIMESTAMP',
                     },
                     'chat_messages': {
                         'read_at':                 'TIMESTAMP',
@@ -3957,6 +4294,9 @@ def _init_db():
                     },
                     'video_comments': {
                         'parent_id':               'INTEGER',
+                    },
+                    'student_verifications': {
+                        'ai_screening':            'TEXT',
                     },
                 }
                 with db.engine.begin() as conn:
@@ -3983,7 +4323,6 @@ def _init_db():
         print('❌ DB never came up after 20 attempts — app will serve 500s')
 
 
-# Fire-and-forget — gunicorn worker starts serving immediately.
 threading.Thread(target=_init_db, daemon=True).start()
 
 @app.errorhandler(RequestEntityTooLarge)
@@ -3993,13 +4332,10 @@ def handle_413(e):
     }), 413
 
 
-# NOTE: production runs via gunicorn (see Procfile). The block below is
-# for local development only — it is intentionally NOT reached in prod.
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 5000))
     debug = IS_DEV
 
-    # FIX: no longer prints the admin key / admin email
     print('=' * 60)
     print(f'  LOCAL URL  : http://localhost:{port}')
     print(f'  ADMIN LOGIN: http://localhost:{port}/admin-login')
