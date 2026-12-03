@@ -45,6 +45,7 @@ let currentFilter = 'all';
 let isAnon = false;
 let isPosting = false;
 let currentPostId = null;
+let feedLoadSeq = 0;
 
 function escHtml(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, function(m) {
@@ -64,18 +65,31 @@ function requireVerified() {
 // ═══════════════════════════════════════════════════════
 // FEED
 // ═══════════════════════════════════════════════════════
-async function loadFeed(filter) {
+async function loadFeed(filter, opts = {}) {
   if (!feedEl) return;
-  if (!filter) filter = 'all';
-  currentFilter = filter;
-  feedEl.innerHTML = L + 'div class="empty"' + G + 'Loading feed…' + L + '/div' + G;
+  const silent = Boolean(opts.silent);
+  const nextFilter = filter || currentFilter || 'all';
+  currentFilter = nextFilter;
+  const seq = ++feedLoadSeq;
+
+  if (!silent) {
+    feedEl.innerHTML = L + 'div class="empty"' + G + 'Loading feed…' + L + '/div' + G;
+  }
+
   try {
-    const res = await fetch('/api/feed?filter=' + encodeURIComponent(filter), { credentials: 'same-origin' });
+    const res = await fetch('/api/feed?filter=' + encodeURIComponent(nextFilter), {
+      credentials: 'same-origin',
+      cache: 'no-store',
+    });
     if (!res.ok) throw new Error('HTTP ' + res.status);
-    renderFeed(await res.json());
+    const data = await res.json();
+    if (seq !== feedLoadSeq) return;
+    renderFeed(data);
   } catch (err) {
     console.error('Feed load failed:', err);
-    if (feedEl) feedEl.innerHTML = L + 'div class="empty"' + G + 'Could not load feed.' + L + '/div' + G;
+    if (seq === feedLoadSeq && feedEl && !silent) {
+      feedEl.innerHTML = L + 'div class="empty"' + G + 'Could not load feed.' + L + '/div' + G;
+    }
   }
 }
 
@@ -113,7 +127,7 @@ function postHtml(p) {
 
   let followBtn = '';
   if (!p.anonymous && p.user_id && !p.mine) {
-    followBtn = L + 'button class="follow-inline" data-action="follow" data-uid="' + p.user_id + '" data-following="false"' + G + 'Follow' + L + '/button' + G;
+    followBtn = L + 'button type="button" class="follow-inline" data-action="follow" data-uid="' + p.user_id + '" data-following="false"' + G + 'Follow' + L + '/button' + G;
   }
 
   const authorHtml = p.anonymous
@@ -128,9 +142,9 @@ function postHtml(p) {
   const likedClass = p.liked ? 'liked' : '';
   const repostedClass = p.reposted ? 'reposted' : '';
 
-  const isMine = p.mine === true;
+  const isMine = Boolean(p.mine);
   const deleteBtn = isMine
-    ? L + 'button class="act act-delete" data-action="delete" title="Delete post" style="color:#ef4444;"' + G
+    ? L + 'button type="button" class="act act-delete" data-action="delete" title="Delete post" style="color:#ef4444;"' + G
       + L + 'svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"' + G
       + L + 'path d="M3 6h18"/' + G
       + L + 'path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/' + G
@@ -157,19 +171,19 @@ function postHtml(p) {
     + L + 'p class="post-body"' + G + escHtml(p.content) + L + '/p' + G
     + image
     + L + 'div class="post-actions"' + G
-    + L + 'button class="act like ' + likedClass + '" data-action="like"' + G
+    + L + 'button type="button" class="act like ' + likedClass + '" data-action="like"' + G
     + L + 'svg viewBox="0 0 24 24" fill="' + heartFill + '" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"' + G
     + L + 'path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78Z"/' + G
     + L + '/svg' + G
     + L + 'span class="like-count"' + G + p.likes + L + '/span' + G
     + L + '/button' + G
-    + L + 'button class="act" data-action="comment"' + G
+    + L + 'button type="button" class="act" data-action="comment"' + G
     + L + 'svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"' + G
     + L + 'path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/' + G
     + L + '/svg' + G
     + L + 'span class="comment-count"' + G + p.comments + L + '/span' + G
     + L + '/button' + G
-    + L + 'button class="act ' + repostedClass + '" data-action="repost"' + G
+    + L + 'button type="button" class="act ' + repostedClass + '" data-action="repost"' + G
     + L + 'svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"' + G
     + L + 'polyline points="17 1 21 5 17 9"/' + G
     + L + 'path d="M3 11V9a4 4 0 0 1 4-4h14"/' + G
@@ -178,7 +192,7 @@ function postHtml(p) {
     + L + '/svg' + G
     + L + 'span class="repost-count"' + G + (p.reposts || 0) + L + '/span' + G
     + L + '/button' + G
-    + L + 'button class="act" data-action="share"' + G
+    + L + 'button type="button" class="act" data-action="share"' + G
     + L + 'svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"' + G
     + L + 'path d="m22 2-7 20-4-9-9-4Z"/' + G
     + L + 'path d="M22 2 11 13"/' + G
@@ -217,6 +231,9 @@ if (feedEl) {
 
     const btn = e.target.closest('[data-action]');
     if (!btn) return;
+    e.preventDefault();
+    e.stopPropagation();
+
     const card = btn.closest('.post');
     if (!card) return;
     const id = card.dataset.id;
@@ -237,6 +254,7 @@ if (feedEl) {
     } else if (action === 'share') {
       await sharePost(id);
     } else if (action === 'delete') {
+      if (!requireVerified()) return;
       await deletePost(id, card);
     }
   });
@@ -246,6 +264,7 @@ if (feedEl) {
 // DELETE POST
 // ═══════════════════════════════════════════════════════
 async function deletePost(postId, card) {
+  if (!postId || !card) return;
   if (!confirm('Delete this post? This cannot be undone.')) return;
 
   const btn = card.querySelector('[data-action="delete"]');
@@ -255,7 +274,7 @@ async function deletePost(postId, card) {
   }
 
   try {
-    const res = await fetch('/api/posts/' + postId, {
+    const res = await fetch('/api/posts/' + encodeURIComponent(postId), {
       method: 'DELETE',
       credentials: 'same-origin'
     });
@@ -265,10 +284,15 @@ async function deletePost(postId, card) {
       throw new Error(errData.error || 'Server error ' + res.status);
     }
 
-    card.style.transition = 'opacity 0.3s, transform 0.3s';
+    card.style.transition = 'opacity 0.25s, transform 0.25s';
     card.style.opacity = '0';
     card.style.transform = 'scale(0.95)';
-    setTimeout(function() { card.remove(); }, 320);
+    setTimeout(function() {
+      card.remove();
+      if (feedEl && !feedEl.querySelector('.post')) {
+        feedEl.innerHTML = L + 'div class="empty"' + G + 'No posts here yet. Be the first!' + L + '/div' + G;
+      }
+    }, 260);
   } catch (err) {
     alert('Could not delete post: ' + err.message);
     if (btn) {
@@ -749,6 +773,16 @@ async function submitPost() {
       throw new Error(errorMsg);
     }
 
+    if (currentFilter !== 'all') {
+      const expectedTag = isAnon ? 'anon' : 'gist';
+      if (currentFilter !== expectedTag && chipsEl) {
+        currentFilter = 'all';
+        chipsEl.querySelectorAll('.chip').forEach(function(c) {
+          c.classList.toggle('active', c.dataset.filter === 'all');
+        });
+      }
+    }
+
     closeComposer();
     await loadFeed(currentFilter);
   } catch (e) {
@@ -994,5 +1028,12 @@ async function loadBadges() {
 }
 
 loadBadges();
-if (feedEl) loadFeed();
+if (feedEl) {
+  loadFeed();
+  setInterval(function() {
+    if (!document.hidden && !isPosting) {
+      loadFeed(currentFilter, { silent: true });
+    }
+  }, 30000);
+}
 })();

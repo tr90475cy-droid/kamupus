@@ -59,6 +59,8 @@
   const notifList  = document.getElementById('notifList');
   const notifClose = document.getElementById('notifClose');
 
+  let totalMyPosts = 0;
+
   // ── Helpers ──
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, m => ({
@@ -154,9 +156,10 @@
     if (!postsEl) return;
     postsEl.innerHTML = '<div class="empty">Loading…</div>';
     try {
-      const posts = await fetchJson('/api/me/posts');
+      const posts = await fetchJson('/api/me/posts', { cache: 'no-store' });
       if (!Array.isArray(posts)) throw new Error('bad payload');
-      if (postsCount) postsCount.textContent = fmtCount(posts.length);
+      totalMyPosts = posts.length;
+      if (postsCount) postsCount.textContent = fmtCount(totalMyPosts);
       if (!posts.length) {
         postsEl.innerHTML = '<div class="empty">You haven\'t posted yet.</div>';
         loadedTabs.posts = true;
@@ -174,6 +177,7 @@
   }
 
   function postHtml(p) {
+    const pid = Number(p.id) || 0;
     const avatarSrc = safeUrl(p.avatar);
     const imgSrc = safeUrl(p.image);
     const avatar = p.anonymous
@@ -186,8 +190,22 @@
       ? '<span class="badge-anon">ANON</span>'
       : (p.verified ? '<span class="verified">✓</span>' : '');
 
+    const canDelete = p.mine !== false && pid > 0;
+    const deleteBtn = canDelete
+      ? `<button type="button" class="act act-delete" data-action="delete-post" data-pid="${pid}" title="Delete post" style="color:#ef4444;margin-left:auto;">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 6h18"/>
+            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/>
+            <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+            <path d="M10 11v6"/>
+            <path d="M14 11v6"/>
+          </svg>
+          <span>Delete</span>
+        </button>`
+      : '';
+
     return `
-      <article class="post ${p.anonymous ? 'anon' : ''}">
+      <article class="post ${p.anonymous ? 'anon' : ''}" data-id="${pid}">
         <div class="post-head">
           ${avatar}
           <div class="post-meta">
@@ -203,9 +221,59 @@
         <div class="post-actions">
           <div class="act">❤️ <span>${fmtCount(p.likes)}</span></div>
           <div class="act">💬 <span>${fmtCount(p.comments)}</span></div>
+          ${deleteBtn}
         </div>
       </article>
     `;
+  }
+
+  async function deleteMyPost(postId, card, btn) {
+    if (!postId || !card) return;
+    if (!window.confirm('Delete this post? This cannot be undone.')) return;
+
+    if (btn) {
+      btn.disabled = true;
+      btn.style.opacity = '0.5';
+    }
+
+    try {
+      await fetchJson('/api/posts/' + encodeURIComponent(postId), {
+        method: 'DELETE',
+        credentials: 'same-origin',
+      });
+
+      totalMyPosts = Math.max(0, totalMyPosts - 1);
+      if (postsCount) postsCount.textContent = fmtCount(totalMyPosts);
+
+      card.style.transition = 'opacity 0.25s, transform 0.25s';
+      card.style.opacity = '0';
+      card.style.transform = 'scale(0.95)';
+      setTimeout(() => {
+        card.remove();
+        if (postsEl && !postsEl.querySelector('.post')) {
+          postsEl.innerHTML = '<div class="empty">You haven\'t posted yet.</div>';
+        }
+      }, 260);
+    } catch (err) {
+      if (maybePromptVerify(err)) return;
+      alert('Could not delete post: ' + (err.body?.error || err.message || 'Please try again.'));
+      if (btn) {
+        btn.disabled = false;
+        btn.style.opacity = '';
+      }
+    }
+  }
+
+  if (postsEl) {
+    postsEl.addEventListener('click', async (e) => {
+      const delBtn = e.target.closest('[data-action="delete-post"]');
+      if (!delBtn) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const card = delBtn.closest('.post');
+      const pid = Number(delBtn.dataset.pid || (card && card.dataset.id));
+      await deleteMyPost(pid, card, delBtn);
+    });
   }
 
   // ── VIDEOS GRID ──
