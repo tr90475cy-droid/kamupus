@@ -8,7 +8,8 @@
 /* ═══════════════════════════════════════════════════════
    COMMENTS BOTTOM SHEET — DARK TIKTOK/INSTAGRAM STYLE
    ═══════════════════════════════════════════════════════ */
-.comments-modal {
+.comments-modal,
+.notif-modal {
   position: fixed;
   inset: 0;
   z-index: 1200;
@@ -19,7 +20,8 @@
   justify-content: center;
   transition: background 0.28s ease;
 }
-.comments-modal.open {
+.comments-modal.open,
+.notif-modal.open {
   background: rgba(0, 0, 0, 0.6);
   pointer-events: auto;
 }
@@ -41,7 +43,8 @@
   touch-action: pan-y;
   overflow: hidden;
 }
-.comments-modal.open .comments-sheet {
+.comments-modal.open .comments-sheet,
+.notif-modal.open .comments-sheet {
   transform: translateY(0);
 }
 
@@ -339,6 +342,94 @@
   transform: none;
 }
 
+/* ═══════════════════════════════════════════════════════
+   BADGES, BANNERS & ACTION ICONS
+   ═══════════════════════════════════════════════════════ */
+.icon-btn {
+  position: relative;
+}
+.badge-dot {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #fe2c55;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+.badge-dot.hidden { display: none; }
+
+.nav-item { position: relative; }
+.nav-item .badge-dot {
+  top: 4px;
+  right: calc(50% - 18px);
+}
+
+.verify-banner {
+  margin: 0 16px 14px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: rgba(254, 44, 85, 0.12);
+  border: 1px solid rgba(254, 44, 85, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+  color: #f3f4f6;
+}
+.verify-banner a {
+  background: #fe2c55;
+  color: #fff;
+  text-decoration: none;
+  font-weight: 700;
+  font-size: 12px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.act.reposted {
+  color: #10b981;
+}
+.act-views {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: #888;
+}
+
+.action-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  color: #eae9e9;
+}
+.action-icon svg {
+  width: 24px;
+  height: 24px;
+  display: block;
+  stroke: currentColor;
+  fill: none;
+  transition: stroke 0.2s ease, transform 0.2s ease;
+}
+.action:hover .action-icon svg {
+  stroke: #4f46e5;
+  transform: translateY(-1px);
+}
+
 @media (max-width: 480px) {
   .comments-sheet {
     max-width: 100%;
@@ -351,31 +442,12 @@
     height: 38px;
   }
 }
-.action-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 44px;
-  height: 44px;
-  color: #eae9e9; /* change to your theme's icon color */
-}
-
-.action-icon svg {
-  width: 24px;
-  height: 24px;
-  display: block;
-  stroke: currentColor;
-  fill: none;
-  transition: stroke 0.2s ease, transform 0.2s ease;
-}
-
-.action:hover .action-icon svg {
-  stroke: #4f46e5; /* your accent/hover color */
-  transform: translateY(-1px);
-}
 </style>
 
-<div class="app">
+<div class="app"
+     data-can-interact="{{ 'true' if can_interact else 'false' }}"
+     data-verify-url="{{ url_for('verify') }}"
+     data-school="{{ school or '' }}">
 
   <!-- ═══════════ HEADER ═══════════ -->
   <header class="header">
@@ -385,7 +457,7 @@
            style="height:36px; width:36px; object-fit:contain; mix-blend-mode:screen; border-radius:8px;">
       <div class="header-brand-text">
         <div class="header-brand-name">Kamupus</div>
-        <div class="header-brand-sub">Multi-Campus Student Network</div>
+        <div class="header-brand-sub">{{ school if school else 'Multi-Campus Student Network' }}</div>
       </div>
     </div>
 
@@ -396,6 +468,15 @@
           <path d="m21 21-4.3-4.3"/>
         </svg>
       </button>
+
+      <button class="icon-btn" id="notifBtn" aria-label="Notifications">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
+          <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+        </svg>
+        <span class="badge-dot hidden" id="notifBadge">0</span>
+      </button>
+
       <a href="{{ url_for('logout') }}" class="icon-btn" aria-label="Sign out">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
@@ -409,112 +490,134 @@
   <!-- ═══════════ GREETING ═══════════ -->
   <div class="greeting">
     <div>
-      <div class="greet-title">Hey, <em>{{ user.full_name.split(' ')[0] }}</em></div>
-      <div class="greet-sub">What's happening on campus?</div>
+      <div class="greet-title">Hey, <em>{{ (user.nickname or user.full_name).split(' ')[0] }}</em></div>
+      <div class="greet-sub">
+        {{ university_status }}{% if school %} · {{ school }}{% endif %}
+      </div>
     </div>
   </div>
 
- <!-- ═══════════ QUICK ACTIONS ═══════════ -->
-<div class="actions">
-  <button class="action" data-action="market">
-    <div class="action-icon">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <circle cx="9" cy="21" r="1"></circle>
-        <circle cx="20" cy="21" r="1"></circle>
-        <path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"></path>
-      </svg>
+  <!-- ═══════════ VERIFICATION BANNER (Browse-Only Mode) ═══════════ -->
+  {% if not can_interact %}
+  <div class="verify-banner">
+    <div>
+      {% if user.verification_status == 'pending' %}
+        <strong>Verification pending.</strong> You can browse posts while an admin reviews your student ID.
+      {% elif user.verification_status == 'rejected' %}
+        <strong>Verification declined.</strong> Re-submit your student ID to post, comment, and chat.
+      {% else %}
+        <strong>Browse-only mode.</strong> Verify your student status to post, like, comment, and chat.
+      {% endif %}
     </div>
-    <span class="action-label">Market</span>
-  </button>
+    {% if user.verification_status == 'pending' %}
+      <a href="{{ url_for('pending') }}">Status</a>
+    {% else %}
+      <a href="{{ url_for('verify') }}">Verify Now</a>
+    {% endif %}
+  </div>
+  {% endif %}
 
-  <button class="action" data-action="assignments">
-    <div class="action-icon">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-        <polyline points="14 2 14 8 20 8"></polyline>
-        <line x1="16" y1="13" x2="8" y2="13"></line>
-        <line x1="16" y1="17" x2="8" y2="17"></line>
-        <polyline points="10 9 9 9 8 9"></polyline>
-      </svg>
-    </div>
-    <span class="action-label">Assignments</span>
-  </button>
+  <!-- ═══════════ QUICK ACTIONS ═══════════ -->
+  <div class="actions">
+    <button class="action" data-action="market">
+      <div class="action-icon">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="9" cy="21" r="1"></circle>
+          <circle cx="20" cy="21" r="1"></circle>
+          <path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"></path>
+        </svg>
+      </div>
+      <span class="action-label">Market</span>
+    </button>
 
-  <button class="action" data-action="chat">
-    <div class="action-icon">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
-      </svg>
-    </div>
-    <span class="action-label">Chat</span>
-  </button>
+    <button class="action" data-action="assignments">
+      <div class="action-icon">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+          <polyline points="14 2 14 8 20 8"></polyline>
+          <line x1="16" y1="13" x2="8" y2="13"></line>
+          <line x1="16" y1="17" x2="8" y2="17"></line>
+          <polyline points="10 9 9 9 8 9"></polyline>
+        </svg>
+      </div>
+      <span class="action-label">Assignments</span>
+    </button>
 
-  <button class="action" data-action="pastq">
-    <div class="action-icon">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
-        <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
-        <line x1="8" y1="7" x2="16" y2="7"></line>
-        <line x1="8" y1="11" x2="14" y2="11"></line>
-      </svg>
-    </div>
-    <span class="action-label">Past Q</span>
-  </button>
+    <button class="action" data-action="chat">
+      <div class="action-icon">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+        </svg>
+      </div>
+      <span class="action-label">Chat</span>
+    </button>
 
-  <button class="action" data-action="parties">
-    <div class="action-icon">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M5.8 11.3 2 22l10.7-3.79"></path>
-        <path d="M4 3h.01"></path>
-        <path d="M22 8h.01"></path>
-        <path d="M15 2h.01"></path>
-        <path d="M22 20h.01"></path>
-        <path d="M22 2 11 13"></path>
-        <path d="m22 2-7 20-4-9-9-4Z"></path>
-      </svg>
-    </div>
-    <span class="action-label">Parties</span>
-  </button>
+    <button class="action" data-action="pastq">
+      <div class="action-icon">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
+          <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
+          <line x1="8" y1="7" x2="16" y2="7"></line>
+          <line x1="8" y1="11" x2="14" y2="11"></line>
+        </svg>
+      </div>
+      <span class="action-label">Past Q</span>
+    </button>
 
-  <button class="action" data-action="videos">
-    <div class="action-icon">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <rect x="2" y="2" width="20" height="20" rx="2.18" ry="2.18"></rect>
-        <line x1="7" y1="2" x2="7" y2="22"></line>
-        <line x1="17" y1="2" x2="17" y2="22"></line>
-        <line x1="2" y1="12" x2="22" y2="12"></line>
-        <line x1="2" y1="7" x2="7" y2="7"></line>
-        <line x1="2" y1="17" x2="7" y2="17"></line>
-        <line x1="17" y1="17" x2="22" y2="17"></line>
-        <line x1="17" y1="7" x2="22" y2="7"></line>
-      </svg>
-    </div>
-    <span class="action-label">Kips</span>
-  </button>
+    <button class="action" data-action="parties">
+      <div class="action-icon">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M5.8 11.3 2 22l10.7-3.79"></path>
+          <path d="M4 3h.01"></path>
+          <path d="M22 8h.01"></path>
+          <path d="M15 2h.01"></path>
+          <path d="M22 20h.01"></path>
+          <path d="M22 2 11 13"></path>
+          <path d="m22 2-7 20-4-9-9-4Z"></path>
+        </svg>
+      </div>
+      <span class="action-label">Parties</span>
+    </button>
 
-  <button class="action" data-action="anonymous" id="anonShortcut">
-    <div class="action-icon">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
-        <circle cx="12" cy="11" r="2"></circle>
-        <path d="M12 13v3"></path>
-      </svg>
-    </div>
-    <span class="action-label">Anonymous</span>
-  </button>
+    <button class="action" data-action="videos">
+      <div class="action-icon">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="2" y="2" width="20" height="20" rx="2.18" ry="2.18"></rect>
+          <line x1="7" y1="2" x2="7" y2="22"></line>
+          <line x1="17" y1="2" x2="17" y2="22"></line>
+          <line x1="2" y1="12" x2="22" y2="12"></line>
+          <line x1="2" y1="7" x2="7" y2="7"></line>
+          <line x1="2" y1="17" x2="7" y2="17"></line>
+          <line x1="17" y1="17" x2="22" y2="17"></line>
+          <line x1="17" y1="7" x2="22" y2="7"></line>
+        </svg>
+      </div>
+      <span class="action-label">Kips</span>
+    </button>
 
-  <button class="action" data-action="connect">
-    <div class="action-icon">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
-        <circle cx="9" cy="7" r="4"></circle>
-        <line x1="19" y1="8" x2="19" y2="14"></line>
-        <line x1="22" y1="11" x2="16" y2="11"></line>
-      </svg>
-    </div>
-    <span class="action-label">Add Up</span>
-  </button>
-</div>
+    <button class="action" data-action="anonymous" id="anonShortcut">
+      <div class="action-icon">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+          <circle cx="12" cy="11" r="2"></circle>
+          <path d="M12 13v3"></path>
+        </svg>
+      </div>
+      <span class="action-label">Anonymous</span>
+    </button>
+
+    <button class="action" data-action="connect">
+      <div class="action-icon">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
+          <circle cx="9" cy="7" r="4"></circle>
+          <line x1="19" y1="8" x2="19" y2="14"></line>
+          <line x1="22" y1="11" x2="16" y2="11"></line>
+        </svg>
+      </div>
+      <span class="action-label">Add Up</span>
+    </button>
+  </div>
 
   <!-- ═══════════ FILTER CHIPS ═══════════ -->
   <div class="chips" id="chips">
@@ -535,7 +638,9 @@
 </div>
 
 <!-- ═══════════ FAB ═══════════ -->
+{% if can_interact %}
 <button class="fab" id="fab" aria-label="Create post">+</button>
+{% endif %}
 
 <!-- ═══════════ BOTTOM NAV ═══════════ -->
 <nav class="nav" style="grid-template-columns: repeat(6, 1fr);">
@@ -573,6 +678,7 @@
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
       <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
     </svg>
+    <span class="badge-dot hidden" id="chatBadge">0</span>
     <span>Chat</span>
   </button>
   <button class="nav-item" data-tab="me">
@@ -608,6 +714,10 @@
       placeholder="What's happening on campus?"
     ></textarea>
 
+    <div style="padding: 0 16px 8px; font-size: 11px; color: #777;">
+      Follow our <a href="{{ url_for('community_guidelines') }}" style="color:#aaa; text-decoration:underline;">Community Guidelines</a>.
+    </div>
+
     <div class="composer-preview hidden" id="composerPreview">
       <img id="previewImg" alt="">
       <button class="preview-remove" id="previewRemove">✕</button>
@@ -627,18 +737,6 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="m22 8-6 4 6 4V8Z"/>
           <rect x="2" y="6" width="14" height="12" rx="2"/>
-        </svg>
-      </button>
-      <button class="tool-btn" aria-label="Add tag">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M20.59 13.41 13.42 20.6a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82Z"/>
-          <circle cx="7" cy="7" r="1.5"/>
-        </svg>
-      </button>
-      <button class="tool-btn" aria-label="Add location">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0Z"/>
-          <circle cx="12" cy="10" r="3"/>
         </svg>
       </button>
     </div>
@@ -668,6 +766,20 @@
           <polygon points="22 2 15 22 11 13 2 9 22 2"/>
         </svg>
       </button>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════ NOTIFICATIONS BOTTOM SHEET ═══════════ -->
+<div class="notif-modal" id="notifModal">
+  <div class="comments-sheet">
+    <div class="comments-drag"></div>
+    <div class="comments-header">
+      <div class="comments-header-title">Notifications</div>
+      <button class="comments-close" id="notifClose" aria-label="Close">✕</button>
+    </div>
+    <div class="comments-list" id="notifList">
+      <div class="empty">Loading…</div>
     </div>
   </div>
 </div>

@@ -103,7 +103,22 @@
 .verify-submit:hover {
   background: #1f2937;
 }
+.verify-submit:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.hidden {
+  display: none;
+}
 </style>
+
+{% set f = form if form is defined and form is mapping else {} %}
+{% set v = verification if verification is defined and verification else none %}
+{% set u = user if user is defined and user else none %}
+{% set unis = universities if universities is defined and universities else ['Lead City University'] %}
+{% set current_school = (f.get('school') or f.get('university') or (v.school if v and v.school else '') or (u.school if u and u.school else '') or '') %}
+{% set custom_val = (f.get('custom_school') or (current_school if current_school and current_school not in unis else '')) %}
+{% set selected_school = ('__other__' if custom_val else (current_school if current_school in unis else '')) %}
 
 <div class="app">
   <header class="header">
@@ -129,12 +144,12 @@
       {% endif %}
     {% endwith %}
 
-    {% if verification and verification.status == 'rejected' %}
+    {% if v and v.status == 'rejected' %}
       <div class="verify-status-banner rejected">
         <strong>Previous submission declined:</strong>
-        {{ verification.rejection_reason or 'Please submit a clear student ID or admission letter matching your details.' }}
+        {{ v.rejection_reason or 'Please submit a clear student ID or admission letter matching your details.' }}
       </div>
-    {% elif verification and verification.status == 'pending' %}
+    {% elif v and v.status == 'pending' %}
       <div class="verify-status-banner pending">
         <strong>Submission under review:</strong>
         Your document is queued for review. Submitting again will replace your current pending file.
@@ -147,17 +162,40 @@
         Upload your student ID card or admission letter so we can unlock posting, comments, chat, marketplace, and events.
       </p>
 
-      <form method="POST" action="{{ url_for('verify') }}" enctype="multipart/form-data">
+      <form id="verifyForm" method="POST" action="{{ url_for('verify') }}" enctype="multipart/form-data">
         <div class="verify-field">
           <label for="legal_name">Full legal name</label>
           <input
             type="text"
             id="legal_name"
             name="legal_name"
-            value="{{ form.get('legal_name') if form and form.get('legal_name') is not none else user.full_name }}"
+            value="{{ f.get('legal_name') if 'legal_name' in f and f.get('legal_name') is not none else (u.full_name if u else '') }}"
             required
           >
           <div class="verify-hint">Must match the name on your student ID or admission letter.</div>
+        </div>
+
+        <div class="verify-field">
+          <label for="schoolSelect">University / school</label>
+          <select id="schoolSelect" name="school" required>
+            <option value="" disabled {% if not selected_school %}selected{% endif %}>Select university</option>
+            {% for uni in unis %}
+              <option value="{{ uni }}" {% if selected_school == uni %}selected{% endif %}>{{ uni }}</option>
+            {% endfor %}
+            <option value="__other__" {% if selected_school == '__other__' %}selected{% endif %}>Other university / school</option>
+          </select>
+        </div>
+
+        <div class="verify-field {{ '' if selected_school == '__other__' else 'hidden' }}" id="customSchoolWrap">
+          <label for="custom_school">Custom university / school name</label>
+          <input
+            type="text"
+            id="custom_school"
+            name="custom_school"
+            value="{{ custom_val }}"
+            placeholder="Enter your school name"
+            {% if selected_school == '__other__' %}required{% endif %}
+          >
         </div>
 
         <div class="verify-grid-2">
@@ -167,7 +205,7 @@
               type="text"
               id="matric_no"
               name="matric_no"
-              value="{{ form.get('matric_no', verification.matric_no if verification else '') }}"
+              value="{{ f.get('matric_no') if 'matric_no' in f and f.get('matric_no') is not none else (v.matric_no if v else '') }}"
               required
             >
           </div>
@@ -179,7 +217,7 @@
               id="admission_year"
               name="admission_year"
               placeholder="e.g. 2024"
-              value="{{ form.get('admission_year', verification.admission_year if verification else '') }}"
+              value="{{ f.get('admission_year') if 'admission_year' in f and f.get('admission_year') is not none else (v.admission_year if v else '') }}"
               required
             >
           </div>
@@ -192,7 +230,7 @@
               type="text"
               id="faculty"
               name="faculty"
-              value="{{ form.get('faculty', verification.faculty if verification else '') }}"
+              value="{{ f.get('faculty') if 'faculty' in f and f.get('faculty') is not none else (v.faculty if v else '') }}"
               required
             >
           </div>
@@ -203,7 +241,7 @@
               type="text"
               id="department"
               name="department"
-              value="{{ form.get('department', verification.department if verification else '') }}"
+              value="{{ f.get('department') if 'department' in f and f.get('department') is not none else (v.department if v else '') }}"
               required
             >
           </div>
@@ -211,7 +249,7 @@
 
         <div class="verify-field">
           <label for="level">Current level</label>
-          {% set selected_level = form.get('level', verification.level if verification else '') %}
+          {% set selected_level = (f.get('level') if 'level' in f and f.get('level') is not none else (v.level|string if v and v.level is not none else '')) %}
           <select id="level" name="level" required>
             <option value="" disabled {% if not selected_level %}selected{% endif %}>Select level</option>
             {% for lvl in ['100', '200', '300', '400', '500', '600'] %}
@@ -233,11 +271,66 @@
         </div>
 
         <div class="verify-actions">
-          <button type="submit" class="verify-submit">Submit for verification</button>
+          <button type="submit" id="verifySubmitBtn" class="verify-submit">Submit for verification</button>
         </div>
       </form>
     </div>
   </div>
 </div>
 
+<script>
+(function () {
+  const form = document.getElementById('verifyForm');
+  const btn = document.getElementById('verifySubmitBtn');
+  const schoolSelect = document.getElementById('schoolSelect');
+  const customWrap = document.getElementById('customSchoolWrap');
+  const customInput = document.getElementById('custom_school');
+
+  function syncCustomSchool() {
+    if (!schoolSelect || !customWrap || !customInput) return;
+    const isOther = schoolSelect.value === '__other__';
+    customWrap.classList.toggle('hidden', !isOther);
+    customInput.required = isOther;
+    if (!isOther) {
+      customInput.value = '';
+    }
+  }
+
+  if (schoolSelect) {
+    schoolSelect.addEventListener('change', syncCustomSchool);
+    syncCustomSchool();
+  }
+
+  if (!form || !btn) return;
+  form.addEventListener('submit', function () {
+    btn.disabled = true;
+    btn.textContent = 'Submitting…';
+  });
+})();
+</script>
+
 {% endblock %}
+```[cite: 8]
+
+### Steps to Test and Verify with `app_3.py`
+
+<Steps>
+  <Step subtitle="1 min" title="Replace `templates/verify.html`">
+    Paste the updated code into `templates/verify.html` and save the file.
+    *Verification:* The template saves cleanly with no syntax errors.
+  </Step>
+  <Step subtitle="2 min" title="Test `GET /verify` and school selection">
+    Start your Flask app (`app_3.py`) and visit `/verify` while logged in with a verified email address[cite: 8]. Select a university from the dropdown or pick **Other university / school**.
+    *Verification:* `/verify` loads with HTTP `200`, lists the universities from `UNIVERSITIES`, and shows or hides the custom school input when **Other university / school** is toggled[cite: 8].
+  </Step>
+  <Step subtitle="2 min" title="Submit a test verification request">
+    Fill in all required fields and attach a PNG, JPG, JPEG, WEBP, or PDF file, then click **Submit for verification**[cite: 8].
+    *Verification:* The button changes to **Submitting…**, the request reaches `/verify` in `app_3.py`, and you are redirected to `/me` with a status flash message[cite: 8].
+  </Step>
+</Steps>
+
+<ElicitationsGroup message="If submitting `/verify` fails or shows an error:">
+  <Elicitation label="Upload error on submit" query="When I submit verify.html, it flashes an upload failed error."/>
+  <Elicitation label="500 error in app_3.py" query="Submitting verify.html causes a 500 error in app_3.py."/>
+  <Elicitation label="Check another template" query="The verification form works—let's check another template or route."/>
+</ElicitationsGroup>

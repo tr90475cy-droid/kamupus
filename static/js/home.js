@@ -3,6 +3,10 @@
 const L = '\x3c';
 const G = '\x3e';
 
+const appEl = document.querySelector('.app');
+const canInteract = appEl ? appEl.dataset.canInteract === 'true' : true;
+const verifyUrl = appEl ? appEl.dataset.verifyUrl : '/verify';
+
 const feedEl = document.getElementById('feed');
 const chipsEl = document.getElementById('chips');
 const fabEl = document.getElementById('fab');
@@ -31,6 +35,11 @@ const searchOverlay = document.getElementById('searchOverlay');
 const searchInput = document.getElementById('searchInput');
 const searchClose = document.getElementById('searchClose');
 const searchResults = document.getElementById('searchResults');
+const notifBtn = document.getElementById('notifBtn');
+const notifModal = document.getElementById('notifModal');
+const notifClose = document.getElementById('notifClose');
+const notifList = document.getElementById('notifList');
+const notifBadge = document.getElementById('notifBadge');
 
 let currentFilter = 'all';
 let isAnon = false;
@@ -44,11 +53,19 @@ function escHtml(s) {
 }
 function escAttr(s) { return escHtml(s); }
 
+function requireVerified() {
+  if (canInteract) return true;
+  if (confirm('Verify your student status to interact. Go to verification page?')) {
+    window.location.href = verifyUrl;
+  }
+  return false;
+}
+
 // ═══════════════════════════════════════════════════════
 // FEED
 // ═══════════════════════════════════════════════════════
 async function loadFeed(filter) {
-  if (!feedEl) return;                       // BUG #2 fix: safe when #feed missing
+  if (!feedEl) return;
   if (!filter) filter = 'all';
   currentFilter = filter;
   feedEl.innerHTML = L + 'div class="empty"' + G + 'Loading feed…' + L + '/div' + G;
@@ -85,6 +102,8 @@ function postHtml(p) {
     ? L + 'a href="/user/' + p.user_id + '" class="avatar-link"' + G + avatar + L + '/a' + G
     : avatar;
 
+  const schoolLabel = (!p.anonymous && p.school) ? ' · ' + escHtml(p.school) : '';
+
   let badge = '';
   if (p.anonymous) {
     badge = L + 'span class="badge-anon"' + G + 'ANON' + L + '/span' + G;
@@ -93,7 +112,7 @@ function postHtml(p) {
   }
 
   let followBtn = '';
-  if (!p.anonymous && p.user_id) {
+  if (!p.anonymous && p.user_id && !p.mine) {
     followBtn = L + 'button class="follow-inline" data-action="follow" data-uid="' + p.user_id + '" data-following="false"' + G + 'Follow' + L + '/button' + G;
   }
 
@@ -107,11 +126,11 @@ function postHtml(p) {
 
   const heartFill = p.liked ? 'currentColor' : 'none';
   const likedClass = p.liked ? 'liked' : '';
+  const repostedClass = p.reposted ? 'reposted' : '';
 
   const isMine = p.mine === true;
   const deleteBtn = isMine
-    ? L + 'button class="act act-delete" data-action="delete" title="Delete post"' +
-      ' style="color:#ef4444;"' + G
+    ? L + 'button class="act act-delete" data-action="delete" title="Delete post" style="color:#ef4444;"' + G
       + L + 'svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"' + G
       + L + 'path d="M3 6h18"/' + G
       + L + 'path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/' + G
@@ -132,7 +151,7 @@ function postHtml(p) {
     + badge
     + followBtn
     + L + '/div' + G
-    + L + 'div class="post-time"' + G + escHtml(p.time) + ' ago · Lead City University' + L + '/div' + G
+    + L + 'div class="post-time"' + G + escHtml(p.time) + ' ago' + schoolLabel + L + '/div' + G
     + L + '/div' + G
     + L + '/div' + G
     + L + 'p class="post-body"' + G + escHtml(p.content) + L + '/p' + G
@@ -150,6 +169,15 @@ function postHtml(p) {
     + L + '/svg' + G
     + L + 'span class="comment-count"' + G + p.comments + L + '/span' + G
     + L + '/button' + G
+    + L + 'button class="act ' + repostedClass + '" data-action="repost"' + G
+    + L + 'svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"' + G
+    + L + 'polyline points="17 1 21 5 17 9"/' + G
+    + L + 'path d="M3 11V9a4 4 0 0 1 4-4h14"/' + G
+    + L + 'polyline points="7 23 3 19 7 15"/' + G
+    + L + 'path d="M21 13v2a4 4 0 0 1-4 4H3"/' + G
+    + L + '/svg' + G
+    + L + 'span class="repost-count"' + G + (p.reposts || 0) + L + '/span' + G
+    + L + '/button' + G
     + L + 'button class="act" data-action="share"' + G
     + L + 'svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"' + G
     + L + 'path d="m22 2-7 20-4-9-9-4Z"/' + G
@@ -157,16 +185,16 @@ function postHtml(p) {
     + L + '/svg' + G
     + L + 'span' + G + 'Share' + L + '/span' + G
     + L + '/button' + G
+    + L + 'span class="act-views"' + G + (p.views || 0) + ' views' + L + '/span' + G
     + L + 'div class="act-spacer"' + G + L + '/div' + G
     + deleteBtn
     + L + '/div' + G
     + L + '/article' + G;
 }
 
-// ─── Feed click handler (guarded) ───
+// ─── Feed click handler ───
 if (feedEl) {
   feedEl.addEventListener('click', async function(e) {
-    // 1. Image lightbox
     const clickedImg = e.target.closest('.post-img');
     if (clickedImg) {
       const lightbox = document.getElementById('imageLightbox');
@@ -179,7 +207,6 @@ if (feedEl) {
       return;
     }
 
-    // 2. Post body expand/collapse — skip when user is selecting text (BUG #6 fix)
     const postBody = e.target.closest('.post-body');
     if (postBody) {
       const sel = window.getSelection();
@@ -188,7 +215,6 @@ if (feedEl) {
       return;
     }
 
-    // 3. Action buttons
     const btn = e.target.closest('[data-action]');
     if (!btn) return;
     const card = btn.closest('.post');
@@ -196,11 +222,23 @@ if (feedEl) {
     const id = card.dataset.id;
     const action = btn.dataset.action;
 
-    if (action === 'like') await toggleLike(btn, id);
-    else if (action === 'comment') await openComments(id);
-    else if (action === 'follow') await toggleFollow(btn);
-    else if (action === 'share') await sharePost(id);
-    else if (action === 'delete') await deletePost(id, card);
+    if (action === 'like') {
+      if (!requireVerified()) return;
+      await toggleLike(btn, id);
+    } else if (action === 'repost') {
+      if (!requireVerified()) return;
+      await toggleRepost(btn, id);
+    } else if (action === 'comment') {
+      if (!requireVerified()) return;
+      await openComments(id);
+    } else if (action === 'follow') {
+      if (!requireVerified()) return;
+      await toggleFollow(btn);
+    } else if (action === 'share') {
+      await sharePost(id);
+    } else if (action === 'delete') {
+      await deletePost(id, card);
+    }
   });
 }
 
@@ -241,11 +279,9 @@ async function deletePost(postId, card) {
 }
 
 // ═══════════════════════════════════════════════════════
-// SHARE POST — BUG #4 fix: was pointing to /user/<id> (wrong route)
+// SHARE POST
 // ═══════════════════════════════════════════════════════
 async function sharePost(postId) {
-  // If you later add a /post/<id> permalink route, change this to:
-  //   const url = window.location.origin + '/post/' + postId;
   const url = window.location.origin + '/home';
 
   if (navigator.share) {
@@ -265,7 +301,7 @@ async function sharePost(postId) {
 }
 
 // ═══════════════════════════════════════════════════════
-// LIKE
+// LIKE & REPOST
 // ═══════════════════════════════════════════════════════
 async function toggleLike(btn, postId) {
   const wasLiked = btn.classList.contains('liked');
@@ -276,6 +312,7 @@ async function toggleLike(btn, postId) {
   countEl.textContent = wasLiked ? Math.max(0, current - 1) : current + 1;
   try {
     const res = await fetch('/api/posts/' + postId + '/like', { method: 'POST', credentials: 'same-origin' });
+    if (!res.ok) throw new Error();
     const data = await res.json();
     btn.classList.toggle('liked', data.liked);
     btn.querySelector('svg').setAttribute('fill', data.liked ? 'currentColor' : 'none');
@@ -283,6 +320,24 @@ async function toggleLike(btn, postId) {
   } catch (e) {
     btn.classList.toggle('liked', wasLiked);
     btn.querySelector('svg').setAttribute('fill', wasLiked ? 'currentColor' : 'none');
+    countEl.textContent = current;
+  }
+}
+
+async function toggleRepost(btn, postId) {
+  const wasReposted = btn.classList.contains('reposted');
+  const countEl = btn.querySelector('.repost-count');
+  const current = parseInt(countEl.textContent, 10) || 0;
+  btn.classList.toggle('reposted', !wasReposted);
+  countEl.textContent = wasReposted ? Math.max(0, current - 1) : current + 1;
+  try {
+    const res = await fetch('/api/posts/' + postId + '/repost', { method: 'POST', credentials: 'same-origin' });
+    if (!res.ok) throw new Error();
+    const data = await res.json();
+    btn.classList.toggle('reposted', data.reposted);
+    countEl.textContent = data.reposts;
+  } catch (e) {
+    btn.classList.toggle('reposted', wasReposted);
     countEl.textContent = current;
   }
 }
@@ -309,7 +364,7 @@ async function toggleFollow(btn) {
 }
 
 // ═══════════════════════════════════════════════════════
-// COMMENTS — guards added to every function
+// COMMENTS
 // ═══════════════════════════════════════════════════════
 async function openComments(postId) {
   if (!commentsModal || !commentsList) return;
@@ -347,7 +402,7 @@ function renderComment(c, isReply) {
 
   let av;
   if (c.anonymous) av = '<div class="avatar avatar-anon comment-avatar">🥷</div>';
-  else if (c.avatar) av = '<img class="avatar comment-avatar" src="' + c.avatar + '" alt="">';
+  else if (c.avatar) av = '<img class="avatar comment-avatar" src="' + escAttr(c.avatar) + '" alt="">';
   else av = '<div class="avatar avatar-blank comment-avatar"></div>';
 
   const repliesHtml = hasReplies
@@ -368,7 +423,7 @@ function renderComment(c, isReply) {
 
   const replyForm = isReply ? ''
     : '<div class="comment-reply-form" id="reply-form-' + c.id + '">'
-        + '<textarea placeholder="Reply to @' + c.author + '…" rows="1" data-reply-input="' + c.id + '"></textarea>'
+        + '<textarea placeholder="Reply to @' + escAttr(c.author) + '…" rows="1" data-reply-input="' + c.id + '"></textarea>'
         + '<button class="reply-send" data-reply-send="' + c.id + '" aria-label="Send reply">'
           + '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>'
         + '</button>'
@@ -378,10 +433,10 @@ function renderComment(c, isReply) {
     + av
     + '<div class="comment-body">'
       + '<div class="comment-head">'
-        + '<span class="comment-author">' + c.author + '</span>'
-        + '<span class="comment-time">' + c.time + '</span>'
+        + '<span class="comment-author">' + escHtml(c.author) + '</span>'
+        + '<span class="comment-time">' + escHtml(c.time) + '</span>'
       + '</div>'
-      + '<p>' + c.content + '</p>'
+      + '<p>' + escHtml(c.content) + '</p>'
       + replyBtn
       + replyForm
       + replyToggle
@@ -508,7 +563,6 @@ async function sendComment() {
   }
 }
 
-// ─── Comment listeners (guarded) ───
 if (commentsClose) commentsClose.addEventListener('click', closeComments);
 if (commentsModal) commentsModal.addEventListener('click', function(e) {
   if (e.target === commentsModal) closeComments();
@@ -519,6 +573,63 @@ if (commentAnon) commentAnon.addEventListener('click', function() {
 if (commentSend) commentSend.addEventListener('click', sendComment);
 if (commentInput) commentInput.addEventListener('keydown', function(e) {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendComment(); }
+});
+
+// ═══════════════════════════════════════════════════════
+// NOTIFICATIONS
+// ═══════════════════════════════════════════════════════
+async function openNotifications() {
+  if (!notifModal || !notifList) return;
+  notifModal.classList.add('open');
+  document.body.style.overflow = 'hidden';
+  notifList.innerHTML = L + 'div class="empty"' + G + 'Loading…' + L + '/div' + G;
+  try {
+    const res = await fetch('/api/notifications', { credentials: 'same-origin' });
+    if (!res.ok) throw new Error();
+    const items = await res.json();
+    if (!items.length) {
+      notifList.innerHTML = '<div class="empty">No notifications yet.</div>';
+    } else {
+      notifList.innerHTML = items.map(function(n) {
+        const av = n.actor_avatar
+          ? '<img class="avatar comment-avatar" src="' + escAttr(n.actor_avatar) + '" alt="">'
+          : '<div class="avatar avatar-blank comment-avatar"></div>';
+        const labels = {
+          follow: 'started following you',
+          video_like: 'liked your video',
+          video_comment: 'commented on your video',
+          video_repost: 'reposted your video'
+        };
+        const verb = labels[n.type] || n.type;
+        return '<div class="comment-item">'
+          + av
+          + '<div class="comment-body">'
+            + '<div class="comment-head">'
+              + '<span class="comment-author">' + escHtml(n.actor) + '</span>'
+              + '<span class="comment-time">' + escHtml(n.time) + '</span>'
+            + '</div>'
+            + '<p>' + escHtml(verb) + (n.preview ? ': "' + escHtml(n.preview) + '"' : '') + '</p>'
+          + '</div>'
+        + '</div>';
+      }).join('');
+    }
+    await fetch('/api/notifications/read', { method: 'POST', credentials: 'same-origin' });
+    if (notifBadge) notifBadge.classList.add('hidden');
+  } catch (e) {
+    notifList.innerHTML = '<div class="empty">Could not load notifications.</div>';
+  }
+}
+
+function closeNotifications() {
+  if (!notifModal) return;
+  notifModal.classList.remove('open');
+  document.body.style.overflow = '';
+}
+
+if (notifBtn) notifBtn.addEventListener('click', openNotifications);
+if (notifClose) notifClose.addEventListener('click', closeNotifications);
+if (notifModal) notifModal.addEventListener('click', function(e) {
+  if (e.target === notifModal) closeNotifications();
 });
 
 // ═══════════════════════════════════════════════════════
@@ -538,6 +649,7 @@ if (chipsEl) {
 // COMPOSER
 // ═══════════════════════════════════════════════════════
 function openComposer(opts) {
+  if (!requireVerified()) return;
   if (!modalBackEl) return;
   const anonymous = opts && opts.anonymous;
   modalBackEl.classList.add('open');
@@ -684,7 +796,6 @@ async function runSearch(q) {
   if (!searchResults) return;
   searchResults.innerHTML = L + 'div class="search-loading"' + G + 'Searching…' + L + '/div' + G;
   try {
-    // NOTE: /api/search endpoint must exist in app.py — see backend section
     const res = await fetch('/api/search?q=' + encodeURIComponent(q), { credentials: 'same-origin' });
     if (!res.ok) throw new Error();
     const data = await res.json();
@@ -705,7 +816,7 @@ function personRow(u) {
   const avatar = u.avatar
     ? L + 'img class="search-avatar" src="' + escAttr(u.avatar) + '" alt=""' + G
     : L + 'div class="search-avatar search-avatar-blank"' + G + L + '/div' + G;
-  const meta = [u.level ? u.level + 'L' : '', u.department].filter(Boolean).join(' · ');
+  const meta = [u.level ? u.level + 'L' : '', u.department, u.school].filter(Boolean).join(' · ');
   return L + 'button class="search-row" data-type="person" data-uid="' + u.id + '"' + G
     + avatar
     + L + 'div class="search-row-body"' + G
@@ -778,8 +889,7 @@ if (searchResults) {
     if (type === 'person') {
       const uid = parseInt(row.dataset.uid, 10);
       closeSearch();
-      try { await fetch('/api/chat/dm/' + uid, { method: 'POST', credentials: 'same-origin' }); } catch (err) {}
-      window.location.href = '/chat?dm=' + uid;
+      window.location.href = '/user/' + uid;
     } else if (type === 'group') {
       closeSearch();
       window.location.href = '/chat?room=' + row.dataset.rid;
@@ -811,13 +921,13 @@ if (actionsEl) {
     const kind = action.dataset.action;
     if (kind === 'anonymous') return;
     const routes = {
-  market:      '/market',
-  assignments: '/assignments',
-  chat:        '/chat',
-  parties:     '/parties',
-  connect:     '/connect',
-  pastq:       '/past-questions',
-};
+      market:      '/market',
+      assignments: '/assignments',
+      chat:        '/chat',
+      parties:     '/parties',
+      connect:     '/connect',
+      pastq:       '/past-questions',
+    };
     if (routes[kind]) window.location.href = routes[kind];
   });
 }
@@ -838,6 +948,7 @@ if (navEl) {
 document.addEventListener('keydown', function(e) {
   if (e.key !== 'Escape') return;
   if (commentsModal && commentsModal.classList.contains('open')) closeComments();
+  if (notifModal && notifModal.classList.contains('open')) closeNotifications();
   if (modalBackEl && modalBackEl.classList.contains('open')) closeComposer();
   if (searchOverlay && searchOverlay.classList.contains('open')) closeSearch();
 });
@@ -856,7 +967,32 @@ if (lightbox) {
 }
 
 // ═══════════════════════════════════════════════════════
-// BOOT — BUG #2 fix
+// BADGES & BOOT
 // ═══════════════════════════════════════════════════════
+async function loadBadges() {
+  try {
+    const nr = await fetch('/api/notifications/unread-count', { credentials: 'same-origin' });
+    if (nr.ok) {
+      const nd = await nr.json();
+      if (notifBadge && nd.count > 0) {
+        notifBadge.textContent = nd.count > 99 ? '99+' : nd.count;
+        notifBadge.classList.remove('hidden');
+      }
+    }
+    if (canInteract) {
+      const cr = await fetch('/api/chat/total-unread', { credentials: 'same-origin' });
+      if (cr.ok) {
+        const cd = await cr.json();
+        const cb = document.getElementById('chatBadge');
+        if (cb && cd.count > 0) {
+          cb.textContent = cd.count > 99 ? '99+' : cd.count;
+          cb.classList.remove('hidden');
+        }
+      }
+    }
+  } catch (_) {}
+}
+
+loadBadges();
 if (feedEl) loadFeed();
 })();
