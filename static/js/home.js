@@ -85,6 +85,7 @@ async function loadFeed(filter, opts = {}) {
     const data = await res.json();
     if (seq !== feedLoadSeq) return;
     renderFeed(data);
+    jumpToSharedPost();
   } catch (err) {
     console.error('Feed load failed:', err);
     if (seq === feedLoadSeq && feedEl && !silent) {
@@ -101,6 +102,7 @@ function renderFeed(posts) {
   }
   feedEl.innerHTML = posts.map(postHtml).join('');
 }
+
 
 function postHtml(p) {
   let avatar;
@@ -305,23 +307,52 @@ async function deletePost(postId, card) {
 // ═══════════════════════════════════════════════════════
 // SHARE POST
 // ═══════════════════════════════════════════════════════
+function getPostTypeLabel(postOrCard) {
+  const isAnonPost = typeof postOrCard === 'object' && postOrCard !== null && 'anonymous' in postOrCard
+    ? Boolean(postOrCard.anonymous)
+    : Boolean(postOrCard && postOrCard.classList && postOrCard.classList.contains('anon'));
+  return isAnonPost ? 'Anonymous Post' : 'Campus Post';
+}
+
 async function sharePost(postId) {
-  const url = window.location.origin + '/home';
+  const card = feedEl ? feedEl.querySelector('.post[data-id="' + postId + '"]') : null;
+  const typeLabel = getPostTypeLabel(card);
+  const snippetEl = card ? card.querySelector('.post-body') : null;
+  const snippet = snippetEl ? snippetEl.textContent.trim().slice(0, 120) : '';
+  const url = window.location.origin + '/home?post=' + encodeURIComponent(postId);
+  const shareText = typeLabel + ' on KAMUPUS' + (snippet ? ': "' + snippet + '"' : '');
 
   if (navigator.share) {
     try {
-      await navigator.share({ title: 'KAMUPUS', text: 'Check this out on KAMUPUS', url: url });
+      await navigator.share({ title: typeLabel + ' · KAMUPUS', text: shareText, url: url });
     } catch (e) { /* user cancelled */ }
   } else if (navigator.clipboard) {
     try {
-      await navigator.clipboard.writeText(url);
+      await navigator.clipboard.writeText(shareText + ' — ' + url);
       alert('Link copied to clipboard');
     } catch (e) {
-      alert('Could not copy link');
+      alert(url);
     }
   } else {
     alert(url);
   }
+}
+
+function jumpToSharedPost() {
+  if (!feedEl) return;
+  const params = new URLSearchParams(window.location.search);
+  const targetId = params.get('post');
+  if (!targetId) return;
+
+  const card = feedEl.querySelector('.post[data-id="' + CSS.escape(String(targetId)) + '"]');
+  if (!card) return;
+
+  card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  card.style.outline = '2px solid #fe2c55';
+  card.style.borderRadius = '14px';
+  setTimeout(function() {
+    card.style.outline = '';
+  }, 2500);
 }
 
 // ═══════════════════════════════════════════════════════
