@@ -4,6 +4,9 @@
 
 {% block content %}
 
+{% set display_email = email or (form.email if form else '') or (user.email if user else None) or 'your email' %}
+{% set target_email = email or (form.email if form else '') or (user.email if user else '') %}
+
 <style>
 .card,
 .card * {
@@ -89,7 +92,7 @@
     <h1>Verify your <em>email</em></h1>
     <p class="sub">
       Enter the 6-digit verification code sent to
-      <strong>{{ (user.email if user else None) or email or (form.email if form else '') or 'your email' }}</strong>.
+      <strong>{{ display_email }}</strong>.
     </p>
 
     {% if error %}
@@ -99,7 +102,9 @@
     {% with messages = get_flashed_messages(with_categories=true) %}
       {% if messages %}
         {% for category, message in messages %}
-          <div class="alert alert-{{ category }}" role="alert">{{ message }}</div>
+          {% if 'reset code' not in (message or '')|lower %}
+            <div class="alert alert-{{ category }}" role="alert">{{ message }}</div>
+          {% endif %}
         {% endfor %}
       {% endif %}
     {% endwith %}
@@ -107,7 +112,6 @@
     <div id="otpStatusMsg" class="otp-feedback hidden" role="status" aria-live="polite"></div>
 
     <form method="POST" action="{{ form_action if form_action is defined and form_action else '/verify-email' }}" id="verifyEmailForm" novalidate>
-      {% set target_email = (user.email if user else None) or email or (form.email if form else '') %}
       {% if target_email %}
         <input type="hidden" name="email" value="{{ target_email }}">
       {% endif %}

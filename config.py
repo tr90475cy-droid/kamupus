@@ -102,21 +102,25 @@ class Config:
     ADMIN_SESSION_MINUTES = env_int('ADMIN_SESSION_MINUTES', 30, min_val=1)
 
     # ── Sessions ──
+    _app_base_url_raw = env_or('APP_BASE_URL', '').rstrip('/')
+    _default_cookie_secure = _app_base_url_raw.startswith('https://')
     PERMANENT_SESSION_LIFETIME = timedelta(days=env_int('SESSION_DAYS', 365, min_val=1))
     SESSION_COOKIE_HTTPONLY = True
     SESSION_COOKIE_SAMESITE = env_or('SESSION_COOKIE_SAMESITE', 'Lax')
-    SESSION_COOKIE_SECURE = env_bool('SESSION_COOKIE_SECURE', default=False)
+    SESSION_COOKIE_SECURE = env_bool('SESSION_COOKIE_SECURE', default=_default_cookie_secure)
 
     # ── Password reset ──
     PASSWORD_RESET_TOKEN_MINUTES = env_int('PASSWORD_RESET_TOKEN_MINUTES', 30, min_val=1)
     PASSWORD_RESET_RATE_LIMIT_MINUTES = env_int('PASSWORD_RESET_RATE_LIMIT_MINUTES', 5, min_val=0)
-    APP_BASE_URL = env_or('APP_BASE_URL', '').rstrip('/')
+    APP_BASE_URL = _app_base_url_raw
 
-    # ── SMTP ──
+    # ── Resend & SMTP ──
+    RESEND_API_KEY = env_or('RESEND_API_KEY', '')
+    RESEND_FROM = env_or('RESEND_FROM', '')
     SMTP_HOST = env_or('SMTP_HOST', '')
     SMTP_PORT = env_int('SMTP_PORT', 587, min_val=1)
     SMTP_USER = env_or('SMTP_USER', '')
-    SMTP_PASSWORD = env_or('SMTP_PASSWORD', '')
+    SMTP_PASSWORD = env_or('SMTP_PASSWORD', '').replace(' ', '')
     SMTP_FROM = env_or('SMTP_FROM', 'no-reply@kamupus.com')
     SMTP_USE_TLS = env_bool('SMTP_USE_TLS', default=True)
 

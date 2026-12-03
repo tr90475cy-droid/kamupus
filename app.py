@@ -53,7 +53,7 @@ from models import (db, User, StudentVerification, Post, Like, Comment,
                     Notification, PasswordResetToken, EmailOTP,
                     UserBlock, UserReport)
 from sqlalchemy.orm import joinedload
-from sqlalchemy import func, text
+from sqlalchemy import func, text, or_
 from werkzeug.exceptions import RequestEntityTooLarge
 
 
@@ -407,6 +407,19 @@ def _dm_blocked_for(room, me_id):
         return False
     other = next((m for m in room.members if m.user_id != me_id), None)
     return bool(other and _is_blocked_between(me_id, other.user_id))
+
+def _valid_com_email(raw_email):
+    """Return normalized lowercase .com email without a trailing dot, else ''."""
+    cleaned = (raw_email or '').strip().lower()
+    if not cleaned or cleaned.endswith('.') or '@' not in cleaned:
+        return ''
+    local, _, domain = cleaned.partition('@')
+    if not local or not domain or not domain.endswith('.com'):
+        return ''
+    return cleaned
+
+
+_normalize_email = _valid_com_email
 
 # ─────────────────────────────────────────────
 # SUPABASE UPLOAD & DELETE
@@ -941,6 +954,7 @@ def _admin_guard():
     touch_admin_session()
     return None
 
+
 # ─────────────────────────────────────────────
 # PRIVATE FILES (admin only, short-lived signed URL)
 # ─────────────────────────────────────────────
@@ -1014,21 +1028,30 @@ def signup():
         full_name = request.form.get('full_name', '').strip()
         nickname = request.form.get('nickname', '').strip()
         school = (request.form.get('school') or request.form.get('university') or '').strip()[:150]
-        email = request.form.get('email', '').strip().lower()
+        raw_email = request.form.get('email', '').strip().lower()
+        email = _normalize_email(raw_email)
         phone = request.form.get('phone', '').strip()
         password = request.form.get('password', '')
         confirm = request.form.get('confirm', '')
 
         errors = []
-        if not full_name: errors.append('Full legal name is required')
-        if not email or '@' not in email: errors.append('Valid email is required')
-        if len(password) < 6: errors.append('Password must be at least 6 characters')
-        if password != confirm: errors.append('Passwords do not match')
-        if User.query.filter_by(email=email).first(): errors.append('Email already registered')
+        if not full_name:
+            errors.append('Full legal name is required')
+        if not email:
+            errors.append('Enter a valid email address without a trailing dot')
+        if len(password) < 6:
+            errors.append('Password must be at least 6 characters')
+        if password != confirm:
+            errors.append('Passwords do not match')
+        if email and User.query.filter_by(email=email).first():
+            errors.append('Email already registered')
 
         if errors:
-            for e in errors: flash(e, 'error')
-            return render_template('signup.html', form=request.form, universities=UNIVERSITIES)
+            for e in errors:
+                flash(e, 'error')
+            safe_form = dict(request.form)
+            safe_form['email'] = email or raw_email.rstrip('.')
+            return render_template('signup.html', form=safe_form, universities=UNIVERSITIES)
 
         user = User(
             full_name=full_name,
@@ -1046,6 +1069,7 @@ def signup():
 
         db.session.add(user)
         db.session.commit()
+        session.clear()
         session['user_id'] = user.id
         session.permanent = True
 
@@ -1120,7 +1144,7 @@ def resend_otp():
     u = current_user()
     if not u:
         data = request.get_json(silent=True) or {}
-        req_email = (data.get('email') or request.form.get('email') or '').strip().lower()
+        req_email = _normalize_email(data.get('email') or request.form.get('email') or '')
         if req_email:
             u = User.query.filter_by(email=req_email).first()
     if not u:
@@ -1139,8 +1163,12 @@ def resend_otp():
 @app.route('/login', methods=['GET', 'POST'])
 def login():
     if request.method == 'POST':
-        email = request.form.get('email', '').strip().lower()
+        raw_email = request.form.get('email', '')
+        email = _normalize_email(raw_email)
         password = request.form.get('password', '')
+        if not email:
+            flash('Invalid email or password', 'error')
+            return render_template('login.html')
         u = User.query.filter_by(email=email).first()
         if not u or not check_password_hash(u.password_hash, password):
             flash('Invalid email or password', 'error')
@@ -1167,75 +1195,89 @@ def logout():
 # ─────────────────────────────────────────────
 @app.route('/forgot-password', methods=['GET', 'POST'])
 def forgot_password():
-    u = current_user()
-    if u and getattr(u, 'email_verified', False):
-        return redirect(url_for('index'))
+    if request.method == 'GET':
+        session.clear()
+        return render_template('forgot_password.html', email='')
 
-    if request.method == 'POST':
-        email = (request.form.get('email') or '').strip().lower()
+    session.clear()
 
-        generic = (
-            'If an account exists for that email, we sent a 6-digit reset code. '
-            'Check your inbox and spam folder.'
+    raw_email = request.form.get('email') or ''
+    email = _normalize_email(raw_email)
+
+    if not email:
+        flash('Please enter a valid email address without a trailing dot.', 'error')
+        return render_template('forgot_password.html', email=raw_email.strip().rstrip('.').lower())
+
+    user = User.query.filter_by(email=email).first()
+
+    # If the account exists and its email is NOT verified yet, send to verify_email
+    if user and user.role != 'admin' and not getattr(user, 'email_verified', False):
+        session['user_id'] = user.id
+        session.permanent = True
+        if _recent_otp_exists(user.id, 60):
+            flash('Your email is not verified yet. Please enter the code already sent or wait 60s to resend.', 'info')
+        else:
+            ok, err = _create_and_send_otp(user)
+            if ok:
+                flash('Your email is not verified yet. We sent a 6-digit verification code to your inbox.', 'info')
+            else:
+                print(f'⚠ forgot_password OTP failed for {user.email}: {err}')
+                flash('Your email is not verified yet. Click Resend code to get a verification code.', 'error')
+        return redirect(url_for('verify_email'))
+
+    generic = (
+        'If a verified account exists for that email, we sent a 6-digit reset code. '
+        'Check your inbox and spam folder.'
+    )
+
+    if user and _recent_reset_exists(user.id):
+        flash(
+            'A reset code was already sent recently. Check your email or enter your code below.',
+            'info',
         )
+        return render_template('forgot_password.html', email=email)
 
-        if not email or '@' not in email:
-            flash('Please enter a valid email address.', 'error')
-            return render_template('forgot_password.html', email=email)
-
-        user = User.query.filter_by(email=email).first()
-
-        if user and _recent_reset_exists(user.id):
-            flash(
-                'A reset code was already sent recently. Please check your email '
-                'or try again in a few minutes.',
-                'info',
+    if user:
+        try:
+            raw_code = f'{secrets.randbelow(900000) + 100000}'
+            code_hash = hashlib.sha256(raw_code.encode('utf-8')).hexdigest()
+            expires_at = datetime.utcnow() + timedelta(
+                minutes=PASSWORD_RESET_TOKEN_MINUTES
             )
-            return redirect(url_for('reset_password', email=email))
 
-        if user:
-            try:
-                raw_code = f'{secrets.randbelow(900000) + 100000}'
-                code_hash = hashlib.sha256(raw_code.encode('utf-8')).hexdigest()
-                expires_at = datetime.utcnow() + timedelta(
-                    minutes=PASSWORD_RESET_TOKEN_MINUTES
-                )
+            PasswordResetToken.query.filter_by(
+                user_id=user.id, used_at=None
+            ).update({'used_at': datetime.utcnow()}, synchronize_session=False)
 
-                PasswordResetToken.query.filter_by(
-                    user_id=user.id, used_at=None
-                ).update({'used_at': datetime.utcnow()}, synchronize_session=False)
+            db.session.add(PasswordResetToken(
+                user_id=user.id,
+                token_hash=code_hash,
+                expires_at=expires_at,
+                requested_ip=client_ip(),
+            ))
+            db.session.commit()
 
-                db.session.add(PasswordResetToken(
-                    user_id=user.id,
-                    token_hash=code_hash,
-                    expires_at=expires_at,
-                    requested_ip=client_ip(),
-                ))
-                db.session.commit()
+            ok, err = _send_password_reset_code_email(user.email, raw_code)
+            if not ok:
+                print(f'⚠ reset code email failed for {user.email}: {err}')
 
-                ok, err = _send_password_reset_code_email(user.email, raw_code)
-                if not ok:
-                    print(f'⚠ reset code email failed for {user.email}: {err}')
+        except Exception as e:
+            print(f'⚠ forgot_password error: {e}')
+            db.session.rollback()
 
-            except Exception as e:
-                print(f'⚠ forgot_password error: {e}')
-                db.session.rollback()
-
-        flash(generic, 'success')
-        return redirect(url_for('reset_password', email=email))
-
-    return render_template('forgot_password.html', email='')
+    flash(generic, 'success')
+    return redirect(url_for('reset_password', email=email))
 
 
 @app.route('/reset-password', methods=['GET', 'POST'])
 @app.route('/reset-password/<token>', methods=['GET', 'POST'])
 def reset_password(token=None):
-    if session.get('user_id'):
-        return redirect(url_for('index'))
+    if request.method == 'GET':
+        session.clear()
 
-    prefill_email = (
+    prefill_email = _normalize_email(
         request.args.get('email') or request.form.get('email') or ''
-    ).strip().lower()
+    )
     prefill_code = (
         request.form.get('code')
         or request.form.get('otp')
@@ -1245,14 +1287,24 @@ def reset_password(token=None):
     ).strip()
 
     if request.method == 'POST':
-        email = prefill_email
-        code = prefill_code
+        session.clear()
+
+        email = _normalize_email(
+            request.form.get('email') or request.args.get('email') or ''
+        )
+        code = (
+            request.form.get('code')
+            or request.form.get('otp')
+            or request.form.get('token')
+            or (token if token and token.isdigit() and len(token) == 6 else '')
+            or ''
+        ).strip()
         password = request.form.get('password') or ''
         confirm = request.form.get('confirm') or ''
 
         errors = []
-        if not email or '@' not in email:
-            errors.append('Please enter the email address associated with your account.')
+        if not email:
+            errors.append('Please enter a valid email address associated with your account.')
         if not code or len(code) != 6 or not code.isdigit():
             errors.append('Please enter the 6-digit reset code.')
         if len(password) < 6:
@@ -1886,8 +1938,6 @@ def api_videos():
     per_page = 30
     hashtag = (request.args.get('hashtag') or '').strip()
     q = (request.args.get('q') or '').strip()
-
-    from sqlalchemy import or_
 
     q_obj = VideoPost.query.filter_by(is_draft=False, is_hidden=False)
 
@@ -3290,6 +3340,7 @@ def api_search():
         return jsonify({'people': [], 'groups': [], 'posts': [], 'events': [], 'listings': []})
 
     q_lower = q.lower()
+    blocked = _blocked_ids(me.id)
 
     people = []
     for u in User.query.filter(
@@ -3297,6 +3348,8 @@ def api_search():
         User.verification_status == 'verified',
         User.role != 'admin',
     ).limit(200).all():
+        if u.id in blocked:
+            continue
         name = _user_display_name(u).lower()
         email = (u.email or '').lower()
         school = _resolve_school(u).lower()
@@ -3324,6 +3377,8 @@ def api_search():
     posts = []
     for p in Post.query.filter(Post.content.ilike(f'%{q}%'))\
                       .order_by(Post.created_at.desc()).limit(10).all():
+        if not p.anonymous and p.user_id in blocked:
+            continue
         posts.append({
             'id': p.id,
             'snippet': p.content[:80] + ('…' if len(p.content) > 80 else ''),
