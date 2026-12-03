@@ -1608,21 +1608,39 @@ def api_feed():
     posts = q.limit(200).all()
 
     now = datetime.utcnow()
+    fresh_window_seconds = 15 * 60  # Posts from the last 15 minutes always sit at the top
+
+    def is_brand_new(p):
+        if not p.created_at:
+            return False
+        return (now - p.created_at).total_seconds() <= fresh_window_seconds
 
     def score(p):
         s = 0
-        age_hours = max(0, (now - p.created_at).total_seconds() / 3600)
+        age_hours = max(0, (now - p.created_at).total_seconds() / 3600) if p.created_at else 9999
         s += max(0, 100 - age_hours)
-        if p.user_id in followed_ids: s += 300
+        if p.user_id in followed_ids:
+            s += 300
         lc = like_counts.get(p.user_id, 0)
-        if lc >= 2: s += 80 * min(lc, 5)
+        if lc >= 2:
+            s += 80 * min(lc, 5)
         vc = view_counts.get(p.user_id, 0)
-        if vc >= 2: s += 60 * min(vc, 5)
-        if p.tag in interest_tags: s += 50
+        if vc >= 2:
+            s += 60 * min(vc, 5)
+        if p.tag in interest_tags:
+            s += 50
         return s
 
-    posts.sort(key=score, reverse=True)
-    posts = posts[:30]
+    new_posts = [p for p in posts if is_brand_new(p)]
+    older_posts = [p for p in posts if not is_brand_new(p)]
+
+    new_posts.sort(
+        key=lambda p: p.created_at or datetime.min,
+        reverse=True,
+    )
+    older_posts.sort(key=score, reverse=True)
+
+    posts = (new_posts + older_posts)[:30]
 
     post_ids = [p.id for p in posts]
     like_map, cmt_map, liked_ids, reposted_ids = _batch_post_counts(post_ids, me.id)
