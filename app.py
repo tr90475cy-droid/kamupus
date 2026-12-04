@@ -1631,27 +1631,6 @@ def api_feed():
     f = request.args.get('filter', 'all')
     blocked = _blocked_ids(me.id)
 
-    followed_ids = {r.following_id for r in Follow.query.filter_by(follower_id=me.id).all()}
-
-    like_counts = dict(
-        db.session.query(Post.user_id, func.count(Like.id))
-        .join(Like, Like.post_id == Post.id)
-        .filter(Like.user_id == me.id)
-        .group_by(Post.user_id).all()
-    )
-
-    view_counts = dict(
-        db.session.query(ProfileView.viewed_id, func.count(ProfileView.id))
-        .filter(ProfileView.viewer_id == me.id)
-        .group_by(ProfileView.viewed_id).all()
-    )
-
-    tag_rows = db.session.query(Post.tag)\
-        .join(Like, Like.post_id == Post.id)\
-        .filter(Like.user_id == me.id)\
-        .distinct().all()
-    interest_tags = {t[0] for t in tag_rows if t[0]}
-
     q = Post.query.options(joinedload(Post.author)).order_by(Post.created_at.desc())
     if f == 'anon':
         q = q.filter_by(anonymous=True)
@@ -1662,41 +1641,8 @@ def api_feed():
         p for p in q.limit(200).all()
         if not (not p.anonymous and p.user_id in blocked)
     ]
-
-    now = datetime.utcnow()
-    fresh_window_seconds = 15 * 60  # Posts from the last 15 minutes always sit at the top
-
-    def is_brand_new(p):
-        if not p.created_at:
-            return False
-        return (now - p.created_at).total_seconds() <= fresh_window_seconds
-
-    def score(p):
-        s = 0
-        age_hours = max(0, (now - p.created_at).total_seconds() / 3600) if p.created_at else 9999
-        s += max(0, 100 - age_hours)
-        if p.user_id in followed_ids:
-            s += 300
-        lc = like_counts.get(p.user_id, 0)
-        if lc >= 2:
-            s += 80 * min(lc, 5)
-        vc = view_counts.get(p.user_id, 0)
-        if vc >= 2:
-            s += 60 * min(vc, 5)
-        if p.tag in interest_tags:
-            s += 50
-        return s
-
-    new_posts = [p for p in posts if is_brand_new(p)]
-    older_posts = [p for p in posts if not is_brand_new(p)]
-
-    new_posts.sort(
-        key=lambda p: p.created_at or datetime.min,
-        reverse=True,
-    )
-    older_posts.sort(key=score, reverse=True)
-
-    posts = (new_posts + older_posts)[:30]
+    posts.sort(key=lambda p: p.created_at or datetime.min, reverse=True)
+    posts = posts[:30]
 
     post_ids = [p.id for p in posts]
     like_map, cmt_map, liked_ids, reposted_ids = _batch_post_counts(post_ids, me.id)
@@ -1760,26 +1706,26 @@ def api_create_post():
     return jsonify(serialize_post(p, current_user().id,
                                   like_count=0, comment_count=0, liked=False))
 
-@app.route('/api/posts/<int:pid>', methods=['DELETE'])
-@verified_required
-def api_delete_post(pid):
+@app.route('/api/posts/<int:post_id>', methods=['DELETE'])
+@login_required_browse
+def api_delete_post(post_id):
     me = current_user()
-    p = Post.query.get_or_404(pid)
+    post = Post.query.get(post_id)
+    if not post:
+        return jsonify({'error': 'Post not found'}), 404
+    if post.user_id != me.id:
+        return jsonify({'error': 'Not authorized to delete this post'}), 403
 
-    if p.user_id != me.id and me.role != 'admin':
-        abort(403)
-
-    if p.image_path:
-        delete_upload(p.image_path)
-
-    post_owner_id = p.user_id
-    db.session.delete(p)
-    db.session.commit()
-
-    if me.role == 'admin' and post_owner_id != me.id:
-        log_admin_action('post_delete', target_user_id=post_owner_id, detail=f'post {pid}')
-
-    return jsonify({'ok': True})
+    try:
+        Like.query.filter_by(post_id=post.id).delete(synchronize_session=False)
+        Repost.query.filter_by(post_id=post.id).delete(synchronize_session=False)
+        Comment.query.filter_by(post_id=post.id).delete(synchronize_session=False)
+        db.session.delete(post)
+        db.session.commit()
+        return jsonify({'deleted': True, 'id': post.id})
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'error': str(e)}), 500
 
 @app.route('/api/posts/<int:pid>/like', methods=['POST'])
 @verified_required
@@ -1863,13 +1809,17 @@ def api_comments(pid):
 # ─────────────────────────────────────────────
 # POST VIEWS + REPOSTS
 # ─────────────────────────────────────────────
-@app.route('/api/posts/<int:pid>/view', methods=['POST'])
+@app.route('/api/posts/<int:post_id>/view', methods=['POST'])
 @login_required_browse
-def api_post_view(pid):
-    p = Post.query.get_or_404(pid)
-    p.views = (p.views or 0) + 1
+def api_post_view(post_id):
+    post = Post.query.get_or_404(post_id)
+    Post.query.filter(Post.id == post.id).update(
+        {Post.views: func.coalesce(Post.views, 0) + 1},
+        synchronize_session=False,
+    )
     db.session.commit()
-    return jsonify({'views': p.views})
+    db.session.refresh(post)
+    return jsonify({'id': post.id, 'views': int(post.views or 0)})
 
 
 @app.route('/api/posts/<int:pid>/repost', methods=['POST'])

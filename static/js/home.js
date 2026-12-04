@@ -46,6 +46,7 @@ let isAnon = false;
 let isPosting = false;
 let currentPostId = null;
 let feedLoadSeq = 0;
+let postViewObserver = null;
 
 function escHtml(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, function(m) {
@@ -60,6 +61,85 @@ function requireVerified() {
     window.location.href = verifyUrl;
   }
   return false;
+}
+
+// ═══════════════════════════════════════════════════════
+// VIEWPORT & INTERACTION VIEW TRACKING
+// ═══════════════════════════════════════════════════════
+function ensurePostViewObserver() {
+  if (postViewObserver || typeof IntersectionObserver === 'undefined') return;
+
+  postViewObserver = new IntersectionObserver(function(entries) {
+    entries.forEach(function(entry) {
+      if (!entry.isIntersecting) return;
+      const card = entry.target;
+      const postId = card.dataset.id;
+      if (!postId || card.dataset.viewed === '1') {
+        postViewObserver.unobserve(card);
+        return;
+      }
+
+      if (card._viewTimer) clearTimeout(card._viewTimer);
+      card._viewTimer = setTimeout(function() {
+        if (card.dataset.viewed === '1') return;
+        const rect = card.getBoundingClientRect();
+        const visibleHeight = Math.min(rect.bottom, window.innerHeight) - Math.max(rect.top, 0);
+        if (!document.hidden && visibleHeight >= rect.height * 0.4) {
+          recordPostView(card, postId);
+          postViewObserver.unobserve(card);
+        }
+      }, 600);
+    });
+  }, {
+    threshold: 0.5,
+  });
+}
+
+function observeFeedPostViews() {
+  if (!feedEl || typeof IntersectionObserver === 'undefined') return;
+  ensurePostViewObserver();
+  postViewObserver.disconnect();
+
+  feedEl.querySelectorAll('.post').forEach(function(card) {
+    delete card._viewTimer;
+    if (card.dataset.viewed !== '1') {
+      postViewObserver.observe(card);
+    }
+  });
+}
+
+async function recordPostView(card, postId) {
+  if (!card || !postId || card.dataset.viewed === '1') return;
+  card.dataset.viewed = '1';
+  if (card._viewTimer) {
+    clearTimeout(card._viewTimer);
+    card._viewTimer = null;
+  }
+  if (postViewObserver) {
+    postViewObserver.unobserve(card);
+  }
+
+  const viewsEl = card.querySelector('.act-views');
+  const prevText = viewsEl ? viewsEl.textContent : '';
+  const currentViews = viewsEl ? (parseInt(viewsEl.textContent, 10) || 0) : 0;
+  if (viewsEl) {
+    viewsEl.textContent = (currentViews + 1) + ' views';
+  }
+
+  try {
+    const res = await fetch('/api/posts/' + encodeURIComponent(postId) + '/view', {
+      method: 'POST',
+      credentials: 'same-origin',
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    if (viewsEl && typeof data.views === 'number') {
+      viewsEl.textContent = data.views + ' views';
+    }
+  } catch (err) {
+    card.dataset.viewed = '';
+    if (viewsEl) viewsEl.textContent = prevText;
+  }
 }
 
 // ═══════════════════════════════════════════════════════
@@ -101,8 +181,8 @@ function renderFeed(posts) {
     return;
   }
   feedEl.innerHTML = posts.map(postHtml).join('');
+  observeFeedPostViews();
 }
-
 
 function postHtml(p) {
   let avatar;
@@ -213,6 +293,8 @@ if (feedEl) {
   feedEl.addEventListener('click', async function(e) {
     const clickedImg = e.target.closest('.post-img');
     if (clickedImg) {
+      const imgCard = clickedImg.closest('.post');
+      if (imgCard) recordPostView(imgCard, imgCard.dataset.id);
       const lightbox = document.getElementById('imageLightbox');
       const lightboxImg = document.getElementById('lightboxImg');
       if (lightbox && lightboxImg) {
@@ -228,6 +310,8 @@ if (feedEl) {
       const sel = window.getSelection();
       if (sel && sel.toString().length > 0) return;
       postBody.classList.toggle('expanded');
+      const bodyCard = postBody.closest('.post');
+      if (bodyCard) recordPostView(bodyCard, bodyCard.dataset.id);
       return;
     }
 
@@ -249,11 +333,13 @@ if (feedEl) {
       await toggleRepost(btn, id);
     } else if (action === 'comment') {
       if (!requireVerified()) return;
+      recordPostView(card, id);
       await openComments(id);
     } else if (action === 'follow') {
       if (!requireVerified()) return;
       await toggleFollow(btn);
     } else if (action === 'share') {
+      recordPostView(card, id);
       await sharePost(id);
     } else if (action === 'delete') {
       if (!requireVerified()) return;
@@ -348,6 +434,7 @@ function jumpToSharedPost() {
   if (!card) return;
 
   card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  recordPostView(card, card.dataset.id);
   card.style.outline = '2px solid #fe2c55';
   card.style.borderRadius = '14px';
   setTimeout(function() {
@@ -964,7 +1051,10 @@ if (searchResults) {
       await loadFeed('all');
       if (feedEl) {
         const card = feedEl.querySelector('.post[data-id="' + pid + '"]');
-        if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        if (card) {
+          card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          recordPostView(card, card.dataset.id);
+        }
       }
     } else if (type === 'event') {
       closeSearch();
