@@ -1629,6 +1629,7 @@ def _batch_post_counts(post_ids, me_id):
 def api_feed():
     me = current_user()
     f = request.args.get('filter', 'all')
+    blocked = _blocked_ids(me.id)
 
     followed_ids = {r.following_id for r in Follow.query.filter_by(follower_id=me.id).all()}
 
@@ -1657,7 +1658,10 @@ def api_feed():
     elif f in ('gist', 'parties', 'market', 'assign'):
         q = q.filter_by(tag=f)
 
-    posts = q.limit(200).all()
+    posts = [
+        p for p in q.limit(200).all()
+        if not (not p.anonymous and p.user_id in blocked)
+    ]
 
     now = datetime.utcnow()
     fresh_window_seconds = 15 * 60  # Posts from the last 15 minutes always sit at the top
@@ -1697,16 +1701,19 @@ def api_feed():
     post_ids = [p.id for p in posts]
     like_map, cmt_map, liked_ids, reposted_ids = _batch_post_counts(post_ids, me.id)
 
-    return jsonify([
-        serialize_post(
+    payload = []
+    for p in posts:
+        item = serialize_post(
             p, me.id,
             like_count=like_map.get(p.id, 0),
             comment_count=cmt_map.get(p.id, 0),
             liked=(p.id in liked_ids),
             reposted=(p.id in reposted_ids),
         )
-        for p in posts
-    ])
+        item['views'] = int(p.views or 0)
+        payload.append(item)
+
+    return jsonify(payload)
 
 @app.route('/api/posts', methods=['POST'])
 @verified_required
