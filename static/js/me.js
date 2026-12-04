@@ -122,8 +122,11 @@
     return false;
   }
 
-  async function fetchJson(url, opts) {
-    const r = await fetch(url, opts);
+  async function fetchJson(url, opts = {}) {
+    const r = await fetch(url, {
+      credentials: 'same-origin',
+      ...opts,
+    });
     if (!r.ok) {
       const body = await r.json().catch(() => ({}));
       const err = new Error(body.error || 'HTTP ' + r.status);
@@ -415,17 +418,17 @@
     if (!followersList) return;
     followersList.innerHTML = '<div class="empty">Loading…</div>';
     try {
-      const users = await fetchJson('/api/me/followers');
+      const users = await fetchJson('/api/me/followers', { cache: 'no-store' });
       if (!Array.isArray(users)) throw new Error('bad payload');
       if (followersCount) followersCount.textContent = fmtCount(users.length);
       followersList.innerHTML = users.length
-        ? users.map(u => userCard(u)).join('')
-        : '<div class="empty">No followers yet. Post often to get noticed!</div>';
+        ? users.map(u => userCard(u, 'followers')).join('')
+        : '<div class="empty">No mutual followers yet. Follow back people who follow you to see them here.</div>';
       loadedTabs.followers = true;
     } catch (err) {
       if (maybePromptVerify(err)) {
         if (followersCount) followersCount.textContent = '0';
-        followersList.innerHTML = '<div class="empty">Verify your account to start following people.</div>';
+        followersList.innerHTML = '<div class="empty">Verify your account to see your followers.</div>';
         return;
       }
       followersList.innerHTML = `<div class="empty">${esc(err.message || 'Could not load followers.')}</div>`;
@@ -436,11 +439,11 @@
     if (!followingList) return;
     followingList.innerHTML = '<div class="empty">Loading…</div>';
     try {
-      const users = await fetchJson('/api/me/following');
+      const users = await fetchJson('/api/me/following', { cache: 'no-store' });
       if (!Array.isArray(users)) throw new Error('bad payload');
       if (followingCount) followingCount.textContent = fmtCount(users.length);
       followingList.innerHTML = users.length
-        ? users.map(u => userCard(u)).join('')
+        ? users.map(u => userCard(u, 'following')).join('')
         : '<div class="empty">You aren\'t following anyone yet. Tap "Find friends".</div>';
       loadedTabs.following = true;
     } catch (err) {
@@ -453,15 +456,20 @@
     }
   }
 
-  function userCard(u) {
+  function userCard(u, mode = 'followers') {
     const avatarSrc = safeUrl(u.avatar);
     const uid = Number(u.id) || 0;
     const avatarHtml = avatarSrc
       ? `<img class="connect-avatar" src="${esc(avatarSrc)}" alt="">`
       : `<div class="connect-avatar connect-avatar-blank"></div>`;
-    const meta = [u.level ? u.level + 'L' : '', u.department].filter(Boolean).join(' · ');
+    const meta = [u.level ? u.level + 'L' : '', u.department, u.school].filter(Boolean).join(' · ');
+
+    const actionHtml = mode === 'following'
+      ? `<span class="tag tag-pending">Requested</span>`
+      : `<button type="button" class="btn btn-ghost btn-sm" data-action="message" data-uid="${uid}">Message</button>`;
+
     return `
-      <div class="connect-card">
+      <div class="connect-card" data-uid="${uid}">
         ${avatarHtml}
         <div class="connect-body">
           <div class="connect-name">${esc(u.name)}</div>
@@ -469,7 +477,7 @@
           ${u.bio ? `<div class="connect-bio">${esc(u.bio)}</div>` : ''}
         </div>
         <div class="connect-action">
-          <button type="button" class="btn btn-ghost btn-sm" data-action="message" data-uid="${uid}">Message</button>
+          ${actionHtml}
         </div>
       </div>
     `;
@@ -750,6 +758,8 @@
 
   // ── INIT ──
   loadPosts();
+  loadFollowers();
+  loadFollowing();
   refreshNotifBadge();
   setInterval(refreshNotifBadge, 30000);
 })();

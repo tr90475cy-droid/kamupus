@@ -3716,27 +3716,36 @@ def api_connect_send(user_id):
     if _is_blocked_between(me, user_id):
         return jsonify({'error': 'Cannot connect with this user.'}), 403
 
-    reverse = Connection.query.filter_by(
-        requester_id=user_id, recipient_id=me, status='pending').first()
-    if reverse:
-        reverse.status = 'accepted'
+    target = User.query.get_or_404(user_id)
+    if target.verification_status != 'verified' and target.role != 'admin':
+        return jsonify({'error': 'User not verified'}), 403
+
+    try:
+        reverse = Connection.query.filter_by(
+            requester_id=user_id, recipient_id=me, status='pending'
+        ).first()
+        if reverse:
+            reverse.status = 'accepted'
+            db.session.commit()
+            return jsonify({'ok': True, 'status': 'accepted', 'connection_id': reverse.id})
+
+        existing = Connection.query.filter(
+            db.or_(
+                db.and_(Connection.requester_id == me, Connection.recipient_id == user_id),
+                db.and_(Connection.requester_id == user_id, Connection.recipient_id == me),
+            )
+        ).first()
+
+        if existing:
+            return jsonify({'ok': True, 'status': existing.status, 'connection_id': existing.id})
+
+        conn = Connection(requester_id=me, recipient_id=user_id, status='pending')
+        db.session.add(conn)
         db.session.commit()
-        return jsonify({'ok': True, 'status': 'accepted', 'connection_id': reverse.id})
-
-    existing = Connection.query.filter(
-        db.or_(
-            db.and_(Connection.requester_id == me, Connection.recipient_id == user_id),
-            db.and_(Connection.requester_id == user_id, Connection.recipient_id == me),
-        )
-    ).first()
-
-    if existing:
-        return jsonify({'ok': True, 'status': existing.status, 'connection_id': existing.id})
-
-    conn = Connection(requester_id=me, recipient_id=user_id, status='pending')
-    db.session.add(conn)
-    db.session.commit()
-    return jsonify({'ok': True, 'status': 'pending', 'connection_id': conn.id})
+        return jsonify({'ok': True, 'status': 'pending', 'connection_id': conn.id})
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'error': str(e)}), 500
 
 @app.route('/api/connect/accept/<int:cid>', methods=['POST'])
 @verified_required
@@ -3875,21 +3884,61 @@ def api_user_posts(uid):
 @login_required_browse
 def api_me_following():
     me = current_user().id
-    users = (User.query
-             .join(Follow, Follow.following_id == User.id)
-             .filter(Follow.follower_id == me)
-             .all())
-    return jsonify([serialize_connection_user(u, 'following') for u in users])
+    blocked = _blocked_ids(me)
+
+    # 1) Users I follow directly via Follow
+    followed_users = (User.query
+                      .join(Follow, Follow.following_id == User.id)
+                      .filter(Follow.follower_id == me)
+                      .all())
+
+    # 2) Users I sent an Add Up (Connection) request to that is still pending
+    pending_outgoing = (Connection.query
+                        .filter_by(requester_id=me, status='pending')
+                        .all())
+
+    seen = set()
+    result = []
+
+    for c in pending_outgoing:
+        u = c.recipient
+        if not u or u.id in blocked or u.id in seen:
+            continue
+        seen.add(u.id)
+        result.append(serialize_connection_user(u, 'requested', c.id))
+
+    for u in followed_users:
+        if not u or u.id in blocked or u.id in seen:
+            continue
+        seen.add(u.id)
+        result.append(serialize_connection_user(u, 'requested'))
+
+    return jsonify(result)
+
 
 @app.route('/api/me/followers')
 @login_required_browse
 def api_me_followers():
     me = current_user().id
-    users = (User.query
-             .join(Follow, Follow.follower_id == User.id)
-             .filter(Follow.following_id == me)
-             .all())
-    return jsonify([serialize_connection_user(u, 'follower') for u in users])
+    blocked = _blocked_ids(me)
+
+    # People following me
+    followers_q = (User.query
+                   .join(Follow, Follow.follower_id == User.id)
+                   .filter(Follow.following_id == me))
+
+    # IDs of people I am also following
+    my_following_ids = {
+        r[0] for r in db.session.query(Follow.following_id)
+        .filter(Follow.follower_id == me)
+        .all()
+    }
+
+    mutual_followers = [
+        u for u in followers_q.all()
+        if u.id in my_following_ids and u.id not in blocked
+    ]
+    return jsonify([serialize_connection_user(u, 'mutual') for u in mutual_followers])
 
 # ─────────────────────────────────────────────
 # ADMIN

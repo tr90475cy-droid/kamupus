@@ -1,9 +1,9 @@
 (() => {
   'use strict';
 
-  console.log('[CONNECT] script loaded');
-
   const tabsEl          = document.getElementById('connectTabs');
+  const quickFiltersEl  = document.getElementById('connectQuickFilters');
+  const searchInput     = document.getElementById('connectSearchInput');
   const reqCountBadge   = document.getElementById('reqCountBadge');
 
   const discoverList    = document.getElementById('discoverList');
@@ -17,27 +17,192 @@
     connections: document.getElementById('panelConnections'),
   };
 
-  console.log('[CONNECT] elements:', {
-    tabs: !!tabsEl,
-    discover: !!panels.discover,
-    requests: !!panels.requests,
-    connections: !!panels.connections,
-  });
+  const state = {
+    discover: [],
+    incoming: [],
+    outgoing: [],
+    connections: [],
+    quickFilter: { type: 'all', value: '', label: '' },
+  };
 
-  // ═══════════════════════════════════════
-  // LOADERS
-  // ═══════════════════════════════════════
+  const SCHOOL_ALIASES = {
+    ui: ['ui', 'university of ibadan'],
+    futa: ['futa', 'federal university of technology, akure', 'federal university of technology akure'],
+  };
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, m => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[m]));
+  }
+
+  function getSearchQuery() {
+    return (searchInput ? searchInput.value : '').trim().toLowerCase();
+  }
+
+  function normalizeLevel(val) {
+    return String(val || '').trim().toLowerCase().replace(/l$/i, '');
+  }
+
+  function matchesQuickFilter(u) {
+    const { type, value } = state.quickFilter;
+    if (!type || type === 'all' || !value) return true;
+
+    if (type === 'school') {
+      const target = value.trim().toLowerCase();
+      const userSchool = String(u.school || '').trim().toLowerCase();
+      if (!userSchool) return false;
+      const aliases = SCHOOL_ALIASES[target] || [target];
+      return aliases.some(alias => userSchool === alias || userSchool.includes(alias));
+    }
+
+    if (type === 'level') {
+      return normalizeLevel(u.level) === normalizeLevel(value);
+    }
+
+    return true;
+  }
+
+  function matchesUser(u, query) {
+    if (!matchesQuickFilter(u)) return false;
+    if (!query) return true;
+    const fields = [u.name, u.department, u.school, u.level ? u.level + 'L' : ''];
+    return fields.some(val => String(val || '').toLowerCase().includes(query));
+  }
+
+  function emptyFilterLabel() {
+    const q = searchInput ? searchInput.value.trim() : '';
+    const chipLabel = state.quickFilter.type !== 'all' && state.quickFilter.label
+      ? state.quickFilter.label
+      : '';
+    return [chipLabel, q ? `"${q}"` : ''].filter(Boolean).join(' + ');
+  }
+
+  async function fetchJson(url, opts = {}) {
+    const res = await fetch(url, {
+      credentials: 'same-origin',
+      ...opts,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || ('Request failed (' + res.status + ')'));
+    }
+    return data;
+  }
+
+  function updateReqBadge(count) {
+    if (!reqCountBadge) return;
+    if (count > 0) {
+      reqCountBadge.textContent = count;
+      reqCountBadge.classList.remove('hidden');
+    } else {
+      reqCountBadge.textContent = '0';
+      reqCountBadge.classList.add('hidden');
+    }
+  }
+
+  function cardHtml(u, mode) {
+    const avatarHtml = u.avatar
+      ? `<img class="connect-avatar" src="${esc(u.avatar)}" alt="">`
+      : `<div class="connect-avatar connect-avatar-blank"></div>`;
+
+    const meta = [u.level ? u.level + 'L' : '', u.department, u.school]
+      .filter(Boolean)
+      .join(' · ');
+
+    let action = '';
+    if (mode === 'discover') {
+      action = `<button type="button" class="btn btn-primary btn-sm" data-action="connect" data-uid="${u.id}">Add Up</button>`;
+    } else if (mode === 'incoming') {
+      action = `
+        <div class="connect-actions">
+          <button type="button" class="btn btn-success btn-sm" data-action="accept" data-cid="${u.connection_id}">Accept</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="decline" data-cid="${u.connection_id}">Decline</button>
+        </div>`;
+    } else if (mode === 'outgoing') {
+      action = `<span class="tag tag-pending">Requested</span>`;
+    } else if (mode === 'connected') {
+      action = `<button type="button" class="btn btn-ghost btn-sm" data-action="message" data-uid="${u.id}">Message</button>`;
+    }
+
+    return `
+      <div class="connect-card" data-uid="${u.id}">
+        ${avatarHtml}
+        <div class="connect-body">
+          <div class="connect-name">${esc(u.name)}</div>
+          ${meta ? `<div class="connect-meta">${esc(meta)}</div>` : ''}
+          ${u.bio ? `<div class="connect-bio">${esc(u.bio)}</div>` : ''}
+        </div>
+        <div class="connect-action">${action}</div>
+      </div>
+    `;
+  }
+
+  function renderDiscoverList() {
+    if (!discoverList) return;
+    const q = getSearchQuery();
+    if (!state.discover.length) {
+      discoverList.innerHTML = '<div class="empty">No suggestions yet. Check back when more students join.</div>';
+      return;
+    }
+    const filtered = state.discover.filter(u => matchesUser(u, q));
+    if (!filtered.length) {
+      const label = emptyFilterLabel();
+      discoverList.innerHTML = `<div class="empty">No matching students${label ? ` for ${esc(label)}` : ''}.</div>`;
+      return;
+    }
+    discoverList.innerHTML = filtered.map(u => cardHtml(u, 'discover')).join('');
+  }
+
+  function renderRequestsLists() {
+    if (!incomingList || !outgoingList) return;
+    const q = getSearchQuery();
+    const label = emptyFilterLabel();
+    const filteredIncoming = state.incoming.filter(u => matchesUser(u, q));
+    const filteredOutgoing = state.outgoing.filter(u => matchesUser(u, q));
+
+    incomingList.innerHTML = filteredIncoming.length
+      ? filteredIncoming.map(u => cardHtml(u, 'incoming')).join('')
+      : (label
+          ? `<div class="empty">No incoming requests for ${esc(label)}.</div>`
+          : '<div class="empty">No incoming requests.</div>');
+
+    outgoingList.innerHTML = filteredOutgoing.length
+      ? filteredOutgoing.map(u => cardHtml(u, 'outgoing')).join('')
+      : (label
+          ? `<div class="empty">No sent requests for ${esc(label)}.</div>`
+          : '<div class="empty">You haven\'t sent any requests.</div>');
+  }
+
+  function renderConnectionsList() {
+    if (!connectionsList) return;
+    const q = getSearchQuery();
+    if (!state.connections.length) {
+      connectionsList.innerHTML = '<div class="empty">You haven\'t connected with anyone yet.<br>Go to Discover to find people.</div>';
+      return;
+    }
+    const filtered = state.connections.filter(u => matchesUser(u, q));
+    if (!filtered.length) {
+      const label = emptyFilterLabel();
+      connectionsList.innerHTML = `<div class="empty">No connections${label ? ` for ${esc(label)}` : ''}.</div>`;
+      return;
+    }
+    connectionsList.innerHTML = filtered.map(u => cardHtml(u, 'connected')).join('');
+  }
+
+  function renderAllLists() {
+    renderDiscoverList();
+    renderRequestsLists();
+    renderConnectionsList();
+  }
+
   async function loadDiscover() {
     if (!discoverList) return;
     discoverList.innerHTML = '<div class="empty">Loading…</div>';
     try {
-      const r = await fetch('/api/connect/suggestions');
-      const items = await r.json();
-      if (!items.length) {
-        discoverList.innerHTML = '<div class="empty">No suggestions yet. Check back when more students join.</div>';
-        return;
-      }
-      discoverList.innerHTML = items.map(u => cardHtml(u, 'discover')).join('');
+      const items = await fetchJson('/api/connect/suggestions');
+      state.discover = Array.isArray(items) ? items : [];
+      renderDiscoverList();
     } catch (e) {
       console.error('[CONNECT] discover error:', e);
       discoverList.innerHTML = '<div class="empty">Could not load suggestions.</div>';
@@ -49,26 +214,11 @@
     incomingList.innerHTML = '<div class="empty">Loading…</div>';
     outgoingList.innerHTML = '<div class="empty">Loading…</div>';
     try {
-      const r = await fetch('/api/connect/requests');
-      const data = await r.json();
-      console.log('[CONNECT] requests:', data);
-
-      if (reqCountBadge) {
-        if (data.incoming && data.incoming.length) {
-          reqCountBadge.textContent = data.incoming.length;
-          reqCountBadge.classList.remove('hidden');
-        } else {
-          reqCountBadge.classList.add('hidden');
-        }
-      }
-
-      incomingList.innerHTML = (data.incoming && data.incoming.length)
-        ? data.incoming.map(u => cardHtml(u, 'incoming')).join('')
-        : '<div class="empty">No incoming requests.</div>';
-
-      outgoingList.innerHTML = (data.outgoing && data.outgoing.length)
-        ? data.outgoing.map(u => cardHtml(u, 'outgoing')).join('')
-        : '<div class="empty">You haven\'t sent any requests.</div>';
+      const data = await fetchJson('/api/connect/requests');
+      state.incoming = Array.isArray(data.incoming) ? data.incoming : [];
+      state.outgoing = Array.isArray(data.outgoing) ? data.outgoing : [];
+      updateReqBadge(state.incoming.length);
+      renderRequestsLists();
     } catch (e) {
       console.error('[CONNECT] requests error:', e);
       incomingList.innerHTML = '<div class="empty">Could not load requests.</div>';
@@ -80,112 +230,113 @@
     if (!connectionsList) return;
     connectionsList.innerHTML = '<div class="empty">Loading…</div>';
     try {
-      const r = await fetch('/api/connect/mine');
-      const items = await r.json();
-      console.log('[CONNECT] connections:', items);
-      if (!items.length) {
-        connectionsList.innerHTML = '<div class="empty">You haven\'t connected with anyone yet.<br>Go to Discover to find people.</div>';
-        return;
-      }
-      connectionsList.innerHTML = items.map(u => cardHtml(u, 'connected')).join('');
+      const items = await fetchJson('/api/connect/mine');
+      state.connections = Array.isArray(items) ? items : [];
+      renderConnectionsList();
     } catch (e) {
       console.error('[CONNECT] connections error:', e);
       connectionsList.innerHTML = '<div class="empty">Could not load connections.</div>';
     }
   }
 
-  // ═══════════════════════════════════════
-  // CARD
-  // ═══════════════════════════════════════
-  function cardHtml(u, mode) {
-  const avatarHtml = u.avatar
-    ? `<img class="connect-avatar" src="${esc(u.avatar)}" alt="">`
-    : `<div class="connect-avatar connect-avatar-blank"></div>`;
+  window.loadDiscover = loadDiscover;
+  window.loadRequests = loadRequests;
+  window.loadConnections = loadConnections;
 
-  const meta = [u.level ? u.level + 'L' : '', u.department].filter(Boolean).join(' · ');
+  if (quickFiltersEl) {
+    quickFiltersEl.addEventListener('click', (e) => {
+      const chip = e.target.closest('.chip');
+      if (!chip) return;
 
-  let action = '';
-  if (mode === 'discover') {
-    action = `<button class="btn btn-primary btn-sm" data-action="connect" data-uid="${u.id}">Add Up</button>`;
-  } else if (mode === 'incoming') {
-    action = `
-      <div class="connect-actions">
-        <button class="btn btn-success btn-sm" data-action="accept" data-cid="${u.connection_id}">Accept</button>
-        <button class="btn btn-ghost btn-sm" data-action="decline" data-cid="${u.connection_id}">Decline</button>
-      </div>`;
-  } else if (mode === 'outgoing') {
-    action = `<span class="tag tag-pending">Requested</span>`;
-  } else if (mode === 'connected') {
-    action = `<button class="btn btn-ghost btn-sm" data-action="message" data-uid="${u.id}">Message</button>`;
+      const isAlreadyActive = chip.classList.contains('active') && chip.dataset.filterType !== 'all';
+      quickFiltersEl.querySelectorAll('.chip').forEach(c => c.classList.remove('active'));
+
+      if (isAlreadyActive) {
+        const allChip = quickFiltersEl.querySelector('[data-filter-type="all"]');
+        if (allChip) allChip.classList.add('active');
+        state.quickFilter = { type: 'all', value: '', label: '' };
+      } else {
+        chip.classList.add('active');
+        state.quickFilter = {
+          type: chip.dataset.filterType || 'all',
+          value: chip.dataset.filterValue || '',
+          label: chip.textContent.trim(),
+        };
+      }
+
+      renderAllLists();
+    });
   }
 
-  return `
-    <div class="connect-card" data-uid="${u.id}">       <!-- ← FIX -->
-      ${avatarHtml}
-      <div class="connect-body">
-        <div class="connect-name">${esc(u.name)}</div>
-        ${meta ? `<div class="connect-meta">${esc(meta)}</div>` : ''}
-        ${u.bio ? `<div class="connect-bio">${esc(u.bio)}</div>` : ''}
-      </div>
-      <div class="connect-action">${action}</div>
-    </div>
-  `;
-}
+  if (searchInput) {
+    searchInput.addEventListener('input', renderAllLists);
+  }
 
-  // ═══════════════════════════════════════
-  // ACTION HANDLER
-  // ═══════════════════════════════════════
   document.addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-action]');
     if (!btn) return;
+    if (btn.closest('#previewBody')) return;
+
     const action = btn.dataset.action;
-    console.log('[CONNECT] action:', action);
 
     if (action === 'connect') {
+      const uid = btn.dataset.uid;
       btn.disabled = true;
       btn.textContent = 'Sending…';
       try {
-        await fetch('/api/connect/send/' + btn.dataset.uid, { method: 'POST' });
-        btn.textContent = 'Requested';
-        btn.classList.remove('btn-primary');
-        btn.classList.add('btn-ghost');
-      } catch {
+        await fetchJson('/api/connect/send/' + encodeURIComponent(uid), { method: 'POST' });
+        state.discover = state.discover.filter(u => String(u.id) !== String(uid));
+        renderDiscoverList();
+        await loadRequests();
+      } catch (err) {
         btn.textContent = 'Try again';
         btn.disabled = false;
+        alert(err.message || 'Could not send request');
       }
       return;
     }
 
     if (action === 'accept') {
+      const cid = btn.dataset.cid;
       btn.disabled = true;
-      await fetch('/api/connect/accept/' + btn.dataset.cid, { method: 'POST' });
-      await loadRequests();
-      await loadConnections();
+      try {
+        await fetchJson('/api/connect/accept/' + encodeURIComponent(cid), { method: 'POST' });
+        await Promise.all([loadRequests(), loadConnections()]);
+      } catch (err) {
+        btn.disabled = false;
+        alert(err.message || 'Could not accept request');
+      }
       return;
     }
 
     if (action === 'decline') {
+      const cid = btn.dataset.cid;
       btn.disabled = true;
-      await fetch('/api/connect/decline/' + btn.dataset.cid, { method: 'POST' });
-      await loadRequests();
+      try {
+        await fetchJson('/api/connect/decline/' + encodeURIComponent(cid), { method: 'POST' });
+        await loadRequests();
+      } catch (err) {
+        btn.disabled = false;
+        alert(err.message || 'Could not decline request');
+      }
       return;
     }
 
     if (action === 'message') {
-      window.location.href = '/chat?dm=' + btn.dataset.uid;
+      const uid = btn.dataset.uid;
+      btn.disabled = true;
+      try {
+        await fetchJson('/api/chat/dm/' + encodeURIComponent(uid), { method: 'POST' });
+      } catch (_) {}
+      window.location.href = '/chat?dm=' + encodeURIComponent(uid);
       return;
     }
   });
 
-  // ═══════════════════════════════════════
-  // TABS
-  // ═══════════════════════════════════════
   if (tabsEl) {
     tabsEl.addEventListener('click', (e) => {
       const chip = e.target.closest('.chip');
       if (!chip) return;
-
-      console.log('[CONNECT] tab clicked:', chip.dataset.tab);
 
       tabsEl.querySelectorAll('.chip').forEach(c => c.classList.remove('active'));
       chip.classList.add('active');
@@ -200,32 +351,16 @@
       else if (tab === 'requests') loadRequests();
       else if (tab === 'connections') loadConnections();
     });
-  } else {
-    console.error('[CONNECT] tabsEl not found!');
   }
 
-  // ═══════════════════════════════════════
-  // HELPERS
-  // ═══════════════════════════════════════
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"']/g, m => ({
-      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-    }[m]));
-  }
-
-  // ═══════════════════════════════════════
-  // INIT
-  // ═══════════════════════════════════════
   loadDiscover();
-
-  // Pre-fetch count
-  fetch('/api/connect/requests').then(r => r.json()).then(data => {
-    if (reqCountBadge && data.incoming && data.incoming.length) {
-      reqCountBadge.textContent = data.incoming.length;
-      reqCountBadge.classList.remove('hidden');
-    }
-  }).catch(() => {});
-
+  fetchJson('/api/connect/requests')
+    .then(data => {
+      state.incoming = Array.isArray(data.incoming) ? data.incoming : [];
+      state.outgoing = Array.isArray(data.outgoing) ? data.outgoing : [];
+      updateReqBadge(state.incoming.length);
+    })
+    .catch(() => {});
 })();
 
 /* ═══════════════════════════════════════════════════════
@@ -246,6 +381,18 @@
     ));
   }
 
+  async function fetchJson(url, opts = {}) {
+    const res = await fetch(url, {
+      credentials: 'same-origin',
+      ...opts,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || ('Request failed (' + res.status + ')'));
+    }
+    return data;
+  }
+
   async function openPreview(uid) {
     currentUid = uid;
     modal.classList.add('open');
@@ -253,9 +400,8 @@
     body.innerHTML = '<div class="empty">Loading…</div>';
 
     try {
-      const res = await fetch(`/api/users/${uid}/preview`, { credentials: 'same-origin' });
-      if (!res.ok) throw new Error();
-      renderPreview(await res.json());
+      const data = await fetchJson(`/api/users/${encodeURIComponent(uid)}/preview`);
+      renderPreview(data);
     } catch (e) {
       body.innerHTML = '<div class="empty">Could not load profile.</div>';
     }
@@ -266,29 +412,29 @@
       ? `<img class="preview-avatar" src="${esc(p.avatar)}" alt="">`
       : `<div class="preview-avatar">${esc((p.name || '?')[0].toUpperCase())}</div>`;
 
-    const meta = [p.level ? p.level + 'L' : '', p.department, p.faculty]
-                 .filter(Boolean).join(' · ');
+    const meta = [p.level ? p.level + 'L' : '', p.department, p.faculty, p.school]
+      .filter(Boolean).join(' · ');
 
     let actions = '';
     switch (p.connection_status) {
       case 'connected':
         actions = `
-          <button class="btn btn-ghost" disabled>✓ Connected</button>
-          <button class="btn btn-primary" data-action="message">Message</button>`;
+          <button type="button" class="btn btn-ghost" disabled>✓ Connected</button>
+          <button type="button" class="btn btn-primary" data-action="message">Message</button>`;
         break;
       case 'outgoing':
-        actions = `<button class="btn btn-ghost" disabled>Request sent</button>`;
+        actions = `<button type="button" class="btn btn-ghost" disabled>Request sent</button>`;
         break;
       case 'incoming':
         actions = `
-          <button class="btn btn-ghost" data-action="decline" data-cid="${p.connection_id}">Decline</button>
-          <button class="btn btn-primary" data-action="accept" data-cid="${p.connection_id}">Accept</button>`;
+          <button type="button" class="btn btn-ghost" data-action="decline" data-cid="${p.connection_id}">Decline</button>
+          <button type="button" class="btn btn-primary" data-action="accept" data-cid="${p.connection_id}">Accept</button>`;
         break;
       default:
-        actions = `<button class="btn btn-primary" data-action="send" data-uid="${p.id}">Add Up</button>`;
+        actions = `<button type="button" class="btn btn-primary" data-action="send" data-uid="${p.id}">Add Up</button>`;
     }
 
-    const postsHtml = p.recent_posts.length
+    const postsHtml = p.recent_posts && p.recent_posts.length
       ? p.recent_posts.map(r => `
           <div class="preview-post">
             <p>${esc(r.content)}</p>
@@ -325,7 +471,6 @@
     currentUid = null;
   }
 
-  /* Modal action buttons */
   body.addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-action]');
     if (!btn) return;
@@ -334,47 +479,36 @@
 
     try {
       if (action === 'send') {
-        const r = await fetch(`/api/connect/send/${btn.dataset.uid}`,
-                              { method: 'POST', credentials: 'same-origin' });
-        if (!r.ok) throw new Error();
+        await fetchJson(`/api/connect/send/${encodeURIComponent(btn.dataset.uid)}`, { method: 'POST' });
         btn.textContent = 'Request sent';
         btn.classList.replace('btn-primary', 'btn-ghost');
+        if (typeof window.loadDiscover === 'function') window.loadDiscover();
         if (typeof window.loadRequests === 'function') window.loadRequests();
-
       } else if (action === 'accept') {
-        const r = await fetch(`/api/connect/accept/${btn.dataset.cid}`,
-                              { method: 'POST', credentials: 'same-origin' });
-        if (!r.ok) throw new Error();
+        await fetchJson(`/api/connect/accept/${encodeURIComponent(btn.dataset.cid)}`, { method: 'POST' });
         btn.textContent = '✓ Connected';
         btn.classList.replace('btn-primary', 'btn-ghost');
         btn.disabled = true;
         if (typeof window.loadRequests === 'function') window.loadRequests();
         if (typeof window.loadConnections === 'function') window.loadConnections();
-
       } else if (action === 'decline') {
-        const r = await fetch(`/api/connect/decline/${btn.dataset.cid}`,
-                              { method: 'POST', credentials: 'same-origin' });
-        if (!r.ok) throw new Error();
+        await fetchJson(`/api/connect/decline/${encodeURIComponent(btn.dataset.cid)}`, { method: 'POST' });
         closePreview();
         if (typeof window.loadRequests === 'function') window.loadRequests();
-
       } else if (action === 'message') {
         try {
-          await fetch(`/api/chat/dm/${currentUid}`,
-                      { method: 'POST', credentials: 'same-origin' });
+          await fetchJson(`/api/chat/dm/${encodeURIComponent(currentUid)}`, { method: 'POST' });
         } catch (_) {}
-        window.location.href = `/chat?dm=${currentUid}`;
+        window.location.href = `/chat?dm=${encodeURIComponent(currentUid)}`;
       }
     } catch (err) {
-      alert('Action failed — please try again');
+      alert(err.message || 'Action failed — please try again');
       btn.disabled = false;
     }
   });
 
-  /* Click a card in any connect-list → open preview */
   document.querySelectorAll('.connect-list').forEach(list => {
     list.addEventListener('click', (e) => {
-      // Ignore clicks on real buttons / links (let them behave normally)
       if (e.target.closest('button, a')) return;
       const card = e.target.closest('[data-uid]');
       if (!card) return;
@@ -382,7 +516,7 @@
     });
   });
 
-  close.addEventListener('click', closePreview);
+  if (close) close.addEventListener('click', closePreview);
   modal.addEventListener('click', (e) => {
     if (e.target === modal) closePreview();
   });
@@ -390,6 +524,5 @@
     if (e.key === 'Escape' && modal.classList.contains('open')) closePreview();
   });
 
-  // Expose for external use
   window.openPreview = openPreview;
 })();

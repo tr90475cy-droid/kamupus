@@ -1379,3 +1379,56 @@ h1 em, h2 em, h3 em { font-style: italic; color: var(--primary); font-weight: 80
 .guidelines-intro { font-size: 1rem; color: #faf6f6; }
 .guidelines-footer { margin-top: 2.5rem; font-size: .85rem; color: #f8f7f7; }
 
+/* ═══════════════════════════════════════════════════════
+   ADD UP SEARCH BAR
+   ═══════════════════════════════════════════════════════ */
+.connect-search-wrap {
+  padding: 0 16px 8px;
+}
+
+.connect-search-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.connect-search-icon {
+  position: absolute;
+  left: 12px;
+  color: rgba(148, 163, 184, 0.85);
+  pointer-events: none;
+  transition: color 0.16s ease;
+}
+
+.connect-search-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 14px 10px 38px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: inherit;
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.35;
+  outline: none;
+  transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.connect-search-input::placeholder {
+  color: rgba(148, 163, 184, 0.85);
+}
+
+.connect-search-input:focus {
+  border-color: #fe2c55;
+  background: rgba(255, 255, 255, 0.09);
+  box-shadow: 0 0 0 3px rgba(254, 44, 85, 0.18);
+}
+
+.connect-search-box:focus-within .connect-search-icon {
+  color: #fe2c55;
+}
+
+.connect-search-input::-webkit-search-cancel-button {
+  cursor: pointer;
+}

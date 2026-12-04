@@ -21,14 +21,43 @@
     </div>
   </header>
 
+  <!-- ═══════════ SEARCH & QUICK FILTERS ═══════════ -->
+  <div class="connect-search-wrap">
+  <div class="connect-search-box">
+    <svg class="connect-search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <circle cx="11" cy="11" r="8"/>
+      <path d="m21 21-4.35-4.35"/>
+    </svg>
+    <input
+      type="search"
+      id="connectSearchInput"
+      class="connect-search-input"
+      placeholder="Search by name, department, or school…"
+      aria-label="Search students by name, department, or school"
+      autocomplete="off"
+    >
+  </div>
+</div>
+
+  <div class="chips" id="connectQuickFilters" aria-label="Quick school and level filters">
+    <button type="button" class="chip active" data-filter-type="all" data-filter-value="">All</button>
+    <button type="button" class="chip" data-filter-type="school" data-filter-value="UI">UI</button>
+    <button type="button" class="chip" data-filter-type="school" data-filter-value="FUTA">FUTA</button>
+    <button type="button" class="chip" data-filter-type="level" data-filter-value="100">100L</button>
+    <button type="button" class="chip" data-filter-type="level" data-filter-value="200">200L</button>
+    <button type="button" class="chip" data-filter-type="level" data-filter-value="300">300L</button>
+    <button type="button" class="chip" data-filter-type="level" data-filter-value="400">400L</button>
+    <button type="button" class="chip" data-filter-type="level" data-filter-value="500">500L</button>
+  </div>
+
   <!-- ═══════════ TABS ═══════════ -->
   <div class="chips" id="connectTabs">
-    <button class="chip active" data-tab="discover">Discover</button>
-    <button class="chip" data-tab="requests">
+    <button type="button" class="chip active" data-tab="discover">Discover</button>
+    <button type="button" class="chip" data-tab="requests">
       Requests
       <span class="chip-badge hidden" id="reqCountBadge">0</span>
     </button>
-    <button class="chip" data-tab="connections">My Circle</button>
+    <button type="button" class="chip" data-tab="connections">My Circle</button>
   </div>
 
   <!-- ═══════════ DISCOVER PANEL ═══════════ -->
@@ -66,7 +95,7 @@
 <div class="modal-back" id="previewModal">
   <div class="modal modal-tall">
     <div class="modal-head">
-      <button class="modal-close" id="previewClose" aria-label="Close">✕</button>
+      <button type="button" class="modal-close" id="previewClose" aria-label="Close">✕</button>
       <div class="modal-title">Profile</div>
       <div class="modal-head-spacer"></div>
     </div>
