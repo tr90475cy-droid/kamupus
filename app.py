@@ -6,6 +6,7 @@ if platform.system() != 'Windows':
 import os
 import io
 import time
+import traceback
 import uuid
 import json
 import hmac
@@ -1710,21 +1711,40 @@ def api_create_post():
 @login_required_browse
 def api_delete_post(post_id):
     me = current_user()
+    if not me:
+        return jsonify({'error': 'Authentication required'}), 401
+
     post = Post.query.get(post_id)
     if not post:
         return jsonify({'error': 'Post not found'}), 404
     if post.user_id != me.id:
         return jsonify({'error': 'Not authorized to delete this post'}), 403
 
+    image_to_delete = post.image_path
+
     try:
         Like.query.filter_by(post_id=post.id).delete(synchronize_session=False)
-        Repost.query.filter_by(post_id=post.id).delete(synchronize_session=False)
+        PostRepost.query.filter_by(post_id=post.id).delete(synchronize_session=False)
+
+        if hasattr(Comment, 'parent_id'):
+            Comment.query.filter_by(post_id=post.id).update(
+                {'parent_id': None}, synchronize_session=False
+            )
         Comment.query.filter_by(post_id=post.id).delete(synchronize_session=False)
+
+        if hasattr(Notification, 'post_id'):
+            Notification.query.filter_by(post_id=post.id).delete(synchronize_session=False)
+
         db.session.delete(post)
         db.session.commit()
-        return jsonify({'deleted': True, 'id': post.id})
+
+        if image_to_delete:
+            delete_upload(image_to_delete)
+
+        return jsonify({'deleted': True, 'id': post.id}), 200
     except Exception as e:
         db.session.rollback()
+        traceback.print_exc()
         return jsonify({'error': str(e)}), 500
 
 @app.route('/api/posts/<int:pid>/like', methods=['POST'])
