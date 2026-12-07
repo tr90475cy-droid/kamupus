@@ -27,6 +27,7 @@
 
   const POLL_MESSAGES_MS = 3000;
   const POLL_ROOMS_MS = 10000;
+  const TYPING_STOP_MS = 1800;
 
   const $ = id => document.getElementById(id);
 
@@ -46,7 +47,8 @@
 
     back: $('convoBackBtn'),
     title: $('chatTitle'),
-    subtitle: $('chatSubtitle'),
+    presenceBadge: $('chatPresenceBadge'),
+    presenceLabel: $('chatPresenceLabel'),
     peerAvatar: $('chatPeerAvatar'),
 
     messages: $('chatMessages'),
@@ -72,9 +74,14 @@
     searchTimer: null,
     roomsTimer: null,
     messagesTimer: null,
+    typingEmitTimer: null,
+    typingHideTimer: null,
+    isTypingEmitted: false,
     requestVersion: 0,
     lastMessageId: null,
-    menuOpen: false
+    menuOpen: false,
+    socket: null,
+    socketConnected: false
   };
 
   // =====================================================
@@ -90,9 +97,9 @@
     style.textContent = `
       /* HEADER MENU */
       .chat-header-menu {
-        position: absolute; top: 64px; right: 20px; z-index: 60;
+        position: fixed; top: 64px; right: 18px; z-index: 9000;
         background: #141414; border: 1px solid #2a2a2a;
-        border-radius: 12px; box-shadow: 0 12px 32px rgba(0,0,0,.55);
+        border-radius: 12px; box-shadow: 0 12px 32px rgba(0,0,0,.6);
         min-width: 210px; overflow: hidden; display: none;
       }
       .chat-header-menu.open { display: block; }
@@ -168,20 +175,43 @@
   function msgText(m)    { return m.content ?? m.message ?? ''; }
   function msgTime(m)    { return m.created_at ?? m.time ?? ''; }
 
-  function fmtTime(value) {
-    if (!value) return '';
+  function parseValidDate(value) {
+    if (!value) return null;
+    if (value instanceof Date) return isNaN(value.getTime()) ? null : value;
+    if (typeof value === 'string' && !value.includes('T') && !value.includes('-') && isNaN(Number(value))) {
+      return null;
+    }
     const date = new Date(value);
-    if (isNaN(date.getTime())) return '';
+    return isNaN(date.getTime()) ? null : date;
+  }
+
+  function fmtTime(value) {
+    if (typeof value === 'string' && !value.includes('T') && !value.includes('-') && isNaN(Number(value))) {
+      return value;
+    }
+    const date = parseValidDate(value);
+    if (!date) return '';
     return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   }
 
   function fmtRoomTime(value) {
-    if (!value) return '';
-    const date = new Date(value);
-    if (isNaN(date.getTime())) return '';
+    const date = parseValidDate(value);
+    if (!date) return typeof value === 'string' ? value : '';
     return date.toDateString() === new Date().toDateString()
       ? fmtTime(date)
       : date.toLocaleDateString([], { day: 'numeric', month: 'short' });
+  }
+
+  function formatLastSeen(value) {
+    const date = parseValidDate(value);
+    if (!date) return '';
+    const diffSec = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000));
+    if (diffSec < 60) return 'just now';
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return `${diffMin}m ago`;
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return `${diffHr}h ago`;
+    return date.toLocaleDateString([], { day: 'numeric', month: 'short' });
   }
 
   function unwrapList(data, keys) {
@@ -237,12 +267,205 @@
   }
 
   // =====================================================
+  // TYPING INDICATOR
+  // =====================================================
+
+  function hideTypingIndicator() {
+    clearTimeout(state.typingHideTimer);
+    if (el.typing) el.typing.hidden = true;
+    if (el.typingText) el.typingText.textContent = '';
+  }
+
+  function showTypingIndicator(name) {
+    if (!el.typing || !el.typingText) return;
+    el.typingText.textContent = `${name || 'Someone'} is typing...`;
+    el.typing.hidden = false;
+    clearTimeout(state.typingHideTimer);
+    state.typingHideTimer = setTimeout(hideTypingIndicator, 4000);
+  }
+
+  function emitStopTyping() {
+    clearTimeout(state.typingEmitTimer);
+    if (!state.isTypingEmitted) return;
+    state.isTypingEmitted = false;
+    if (state.socket && state.socketConnected && state.activeRoom) {
+      state.socket.emit('stop_typing', { room_id: Number(roomId(state.activeRoom)) || roomId(state.activeRoom) });
+    }
+  }
+
+  function emitTyping() {
+    if (!state.activeRoom || !state.socket || !state.socketConnected) return;
+    const rid = Number(roomId(state.activeRoom)) || roomId(state.activeRoom);
+    if (!state.isTypingEmitted) {
+      state.isTypingEmitted = true;
+      state.socket.emit('typing', { room_id: rid });
+    }
+    clearTimeout(state.typingEmitTimer);
+    state.typingEmitTimer = setTimeout(emitStopTyping, TYPING_STOP_MS);
+  }
+
+  // =====================================================
+  // SOCKET.IO REAL-TIME CLIENT
+  // =====================================================
+
+  function joinSocketRoom(id) {
+    if (!id || !state.socket || !state.socketConnected) return;
+    const parsed = Number(id);
+    state.socket.emit('join', { room_id: Number.isNaN(parsed) ? id : parsed });
+  }
+
+  function leaveSocketRoom(id) {
+    if (!id || !state.socket || !state.socketConnected) return;
+    const parsed = Number(id);
+    state.socket.emit('leave', { room_id: Number.isNaN(parsed) ? id : parsed });
+  }
+
+  function initSocket() {
+    if (typeof window.io !== 'function' || !ME_ID) return;
+
+    const socketUrl = ROOT || undefined;
+    const socket = window.io(socketUrl, {
+      withCredentials: true,
+      transports: ['websocket', 'polling']
+    });
+    state.socket = socket;
+
+    socket.on('connect', () => {
+      state.socketConnected = true;
+      if (state.activeRoom) {
+        joinSocketRoom(roomId(state.activeRoom));
+      }
+    });
+
+    socket.on('disconnect', () => {
+      state.socketConnected = false;
+      state.isTypingEmitted = false;
+    });
+
+    socket.on('message', payload => {
+      if (!payload) return;
+      const incomingRoomId = String(payload.room_id ?? '');
+      const senderId = String(payload.user_id ?? '');
+      const normalized = {
+        ...payload,
+        mine: !!ME_ID && senderId === ME_ID
+      };
+
+      const room = state.rooms.find(r => roomId(r) === incomingRoomId);
+      if (room) {
+        room.last_message = normalized.content || '';
+        room.last_time = normalized.created_at || normalized.time || 'now';
+        room.last_is_mine = normalized.mine;
+        if (!state.activeRoom || roomId(state.activeRoom) !== incomingRoomId) {
+          if (!normalized.mine) {
+            room.unread = Number(room.unread || 0) + 1;
+          }
+        }
+        state.rooms.sort(
+          (a, b) => (parseValidDate(b.last_time)?.getTime() || 0) - (parseValidDate(a.last_time)?.getTime() || 0)
+        );
+        renderRooms();
+      } else {
+        loadRooms().catch(() => {});
+      }
+
+      if (state.activeRoom && roomId(state.activeRoom) === incomingRoomId) {
+        const exists = state.messages.some(m => msgId(m) === msgId(normalized));
+        if (!exists) {
+          state.messages.push(normalized);
+          renderMessages(state.messages, true);
+        }
+        if (!normalized.mine) {
+          markRead(incomingRoomId);
+          socket.emit('read', { room_id: Number(incomingRoomId) || incomingRoomId });
+        }
+      }
+    });
+
+    socket.on('typing', data => {
+      if (!data || !state.activeRoom) return;
+      if (String(data.room_id) !== roomId(state.activeRoom)) return;
+      if (String(data.user_id) === ME_ID) return;
+      showTypingIndicator(data.name);
+    });
+
+    socket.on('stop_typing', data => {
+      if (!data || !state.activeRoom) return;
+      if (String(data.room_id) !== roomId(state.activeRoom)) return;
+      if (String(data.user_id) === ME_ID) return;
+      hideTypingIndicator();
+    });
+
+    socket.on('presence', data => {
+      if (!data || data.user_id == null) return;
+      const uid = String(data.user_id);
+      let changed = false;
+
+      for (const r of state.rooms) {
+        if (!r.is_group && String(r.other_user_id) === uid) {
+          r.online = !!data.online;
+          if (data.last_seen) r.last_seen = data.last_seen;
+          changed = true;
+        }
+      }
+
+      if (state.activeRoom && !state.activeRoom.is_group &&
+          String(state.activeRoom.other_user_id) === uid) {
+        state.activeRoom.online = !!data.online;
+        if (data.last_seen) state.activeRoom.last_seen = data.last_seen;
+        updateConversationHeader(state.activeRoom);
+      }
+
+      if (changed) renderRooms();
+    });
+
+    socket.on('room_update', data => {
+      if (!data || data.room_id == null) return;
+      const rid = String(data.room_id);
+      const room = state.rooms.find(r => roomId(r) === rid);
+      if (!room) {
+        loadRooms().catch(() => {});
+        return;
+      }
+      if (data.last_message !== undefined) room.last_message = data.last_message;
+      if (data.last_time !== undefined) room.last_time = data.last_time;
+      if (!state.activeRoom || roomId(state.activeRoom) !== rid) {
+        if (typeof data.unread === 'number') room.unread = data.unread;
+      } else {
+        room.unread = 0;
+      }
+      renderRooms();
+    });
+
+    socket.on('room_read', data => {
+      if (!data || data.room_id == null) return;
+      const room = state.rooms.find(r => roomId(r) === String(data.room_id));
+      if (room) {
+        room.unread = 0;
+        renderRooms();
+      }
+    });
+
+    socket.on('error_message', data => {
+      if (data?.error) {
+        toast(data.error);
+      }
+    });
+  }
+
+  // =====================================================
   // MOBILE NAVIGATION
   // =====================================================
 
   function isMobile() { return window.matchMedia('(max-width: 768px)').matches; }
 
   function openRooms() {
+    if (state.activeRoom) {
+      leaveSocketRoom(roomId(state.activeRoom));
+    }
+    emitStopTyping();
+    hideTypingIndicator();
+
     if (isMobile()) {
       el.rooms?.classList.remove('hidden');
       el.convo?.classList.remove('active');
@@ -369,8 +592,8 @@
       const updated = rooms.find(r => roomId(r) === roomId(state.activeRoom));
       if (updated) {
         state.activeRoom = updated;
+        updateConversationHeader(updated);
       } else {
-        // Active room disappeared (blocked/unblocked elsewhere, or removed)
         state.activeRoom = null;
         clearInterval(state.messagesTimer);
         openRooms();
@@ -385,9 +608,7 @@
 
   function updateConversationHeader(room) {
     if (el.title) el.title.textContent = roomName(room);
-    if (el.subtitle) {
-      el.subtitle.textContent = roomOnline(room) ? 'online' : 'KAMUPUS Member';
-    }
+
     if (el.peerAvatar) {
       const avatar = roomAvatar(room);
       el.peerAvatar.innerHTML = avatar
@@ -395,13 +616,28 @@
         : escapeHTML(initials(roomName(room)));
     }
 
-    // Show/hide ⋮ button (hidden for groups)
+    if (el.presenceBadge && el.presenceLabel) {
+      if (room.is_group) {
+        el.presenceBadge.hidden = true;
+      } else {
+        const online = roomOnline(room);
+        el.presenceBadge.hidden = false;
+        el.presenceBadge.classList.toggle('is-online', online);
+        el.presenceBadge.classList.toggle('is-offline', !online);
+        if (online) {
+          el.presenceLabel.textContent = 'Online';
+        } else {
+          const seen = formatLastSeen(room.last_seen);
+          el.presenceLabel.textContent = seen ? `Offline · ${seen}` : 'Offline';
+        }
+      }
+    }
+
     const menuBtn = $('chatHeaderMenuBtn');
     if (menuBtn) {
       menuBtn.style.display = room.is_group ? 'none' : 'grid';
     }
 
-    // Reset label
     const blockBtn = $('menuBlockBtn');
     if (blockBtn) blockBtn.textContent = 'Block user';
   }
@@ -411,10 +647,11 @@
   // =====================================================
 
   function dayLabel(value) {
-    const date = new Date(value);
-    if (isNaN(date.getTime())) return '';
+    const date = parseValidDate(value);
+    if (!date) return '';
     const now = new Date();
-    const yesterday = new Date(); yesterday.setDate(now.getDate() - 1);
+    const yesterday = new Date();
+    yesterday.setDate(now.getDate() - 1);
     if (date.toDateString() === now.toDateString()) return 'Today';
     if (date.toDateString() === yesterday.toDateString()) return 'Yesterday';
     return date.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
@@ -458,7 +695,10 @@
       el.messages.innerHTML = messages.length
         ? messages.map(m => {
             const html = renderMessage(m, previousDay);
-            if (msgTime(m)) previousDay = dayLabel(msgTime(m));
+            if (msgTime(m)) {
+              const lbl = dayLabel(msgTime(m));
+              if (lbl) previousDay = lbl;
+            }
             return html;
           }).join('')
         : `<div class="chat-empty"><strong>Say hello 👋</strong><br><br>Your conversation starts here.</div>`;
@@ -471,15 +711,18 @@
       if (fresh.length) {
         const existingRows = [...el.messages.querySelectorAll('[data-message-id]')];
         const lastRow = existingRows[existingRows.length - 1];
-        const previousDay = lastRow
-          ? dayLabel((messages.find(m => msgId(m) === lastRow.dataset.messageId) || {}).created_at || '')
-          : '';
-        let lastDay = previousDay;
+        const lastMsg = lastRow
+          ? messages.find(m => msgId(m) === lastRow.dataset.messageId)
+          : null;
+        let lastDay = lastMsg && msgTime(lastMsg) ? dayLabel(msgTime(lastMsg)) : '';
 
         el.messages.insertAdjacentHTML('beforeend',
           fresh.map(m => {
             const html = renderMessage(m, lastDay);
-            if (msgTime(m)) lastDay = dayLabel(msgTime(m));
+            if (msgTime(m)) {
+              const lbl = dayLabel(msgTime(m));
+              if (lbl) lastDay = lbl;
+            }
             return html;
           }).join('')
         );
@@ -497,11 +740,18 @@
     if (version !== state.requestVersion || !state.activeRoom ||
         roomId(state.activeRoom) !== String(id)) return;
 
-    const messages = unwrapList(data, ['messages', 'data']);
+    const serverMessages = unwrapList(data, ['messages', 'data']);
+
+    const pendingTemp = state.messages.filter(
+      m => String(m.id || '').startsWith('temp-') &&
+           !serverMessages.some(sm => msgText(sm) === msgText(m) && isMine(sm))
+    );
+
+    const messages = [...serverMessages, ...pendingTemp];
     state.messages = messages;
     renderMessages(messages, appendOnly);
 
-    const last = messages[messages.length - 1];
+    const last = serverMessages[serverMessages.length - 1];
     state.lastMessageId = last ? msgId(last) : null;
   }
 
@@ -518,13 +768,21 @@
     const room = state.rooms.find(item => roomId(item) === String(id));
     if (!room) return;
 
+    if (state.activeRoom && roomId(state.activeRoom) !== String(id)) {
+      leaveSocketRoom(roomId(state.activeRoom));
+    }
+
     clearInterval(state.messagesTimer);
+    emitStopTyping();
+    hideTypingIndicator();
+
     state.requestVersion++;
     state.activeRoom = room;
     state.messages = [];
 
     updateConversationHeader(room);
     openConversationScreen();
+    joinSocketRoom(id);
     renderRooms();
 
     if (el.messages) {
@@ -534,6 +792,10 @@
     try {
       await loadMessages(id);
       await markRead(id);
+
+      if (state.socket && state.socketConnected) {
+        state.socket.emit('read', { room_id: Number(id) || id });
+      }
 
       const updatedRoom = state.rooms.find(r => roomId(r) === String(id));
       if (updatedRoom) { updatedRoom.unread = 0; state.activeRoom = updatedRoom; }
@@ -573,10 +835,14 @@
     const id = roomId(state.activeRoom);
     state.sending = true;
     if (el.send) el.send.disabled = true;
+    emitStopTyping();
 
     const tempId = `temp-${Date.now()}`;
     const optimistic = {
-      id: tempId, user_id: ME_ID, mine: true, content,
+      id: tempId,
+      user_id: ME_ID,
+      mine: true,
+      content,
       created_at: new Date().toISOString()
     };
     state.messages.push(optimistic);
@@ -586,13 +852,16 @@
     el.input.style.height = 'auto';
 
     try {
-      const data = await request(API.send(id), {
+      const saved = await request(API.send(id), {
         method: 'POST',
         body: JSON.stringify({ content })
       });
-      const saved = data?.message || data;
+
       state.messages = state.messages.filter(m => msgId(m) !== tempId);
-      if (saved && (saved.id || saved.message_id)) state.messages.push(saved);
+      if (saved && (saved.id || saved.message_id)) {
+        const exists = state.messages.some(m => msgId(m) === msgId(saved));
+        if (!exists) state.messages.push({ ...saved, mine: true });
+      }
       renderMessages(state.messages);
       loadRooms().catch(() => {});
     } catch (error) {
@@ -665,12 +934,13 @@
         .catch(() => {});
     }
 
-    // Position next to the ⋮ button
     const btn = $('chatHeaderMenuBtn');
     if (btn) {
       const r = btn.getBoundingClientRect();
+      const menuWidth = 210;
+      const rightOffset = Math.max(12, Math.min(window.innerWidth - menuWidth - 12, window.innerWidth - r.right));
       menu.style.top = `${r.bottom + 8}px`;
-      menu.style.right = `${window.innerWidth - r.right}px`;
+      menu.style.right = `${rightOffset}px`;
       menu.style.left = 'auto';
     }
 
@@ -696,6 +966,7 @@
 
       if (!status.blocked) {
         toast('User blocked.');
+        if (state.activeRoom) leaveSocketRoom(roomId(state.activeRoom));
         state.activeRoom = null;
         clearInterval(state.messagesTimer);
         openRooms();
@@ -899,7 +1170,14 @@
     el.input?.addEventListener('input', () => {
       el.input.style.height = 'auto';
       el.input.style.height = `${Math.min(el.input.scrollHeight, 120)}px`;
+      if (el.input.value.trim()) {
+        emitTyping();
+      } else {
+        emitStopTyping();
+      }
     });
+
+    el.input?.addEventListener('blur', emitStopTyping);
 
     el.back?.addEventListener('click', () => {
       clearInterval(state.messagesTimer);
@@ -951,14 +1229,12 @@
       if (state.menuOpen) closeHeaderMenu();
     });
 
-    // Header ⋮ button
     const menuBtn = $('chatHeaderMenuBtn');
     menuBtn?.addEventListener('click', e => {
       e.stopPropagation();
       toggleHeaderMenu();
     });
 
-    // Fired by the Blocked Users page when a user unblocks someone
     window.addEventListener('kamupus:refresh-rooms', () => {
       loadRooms().catch(() => {});
     });
@@ -983,6 +1259,7 @@
     }
 
     bindEvents();
+    initSocket();
 
     try {
       await loadRooms();

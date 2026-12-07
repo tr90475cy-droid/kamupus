@@ -4,51 +4,53 @@ const L = '\x3c';
 const G = '\x3e';
 
 // ─── DOM ───
-const feedEl         = document.getElementById('videoFeed');
-const commentsModal  = document.getElementById('commentsModal');
-const commentsList   = document.getElementById('commentsList');
-const commentInput   = document.getElementById('commentInput');
-const commentSend    = document.getElementById('commentSend');
-const commentsClose  = document.getElementById('commentsClose');
+const feedEl             = document.getElementById('videoFeed');
+const commentsModal      = document.getElementById('commentsModal');
+const commentsList       = document.getElementById('commentsList');
+const commentInput       = document.getElementById('commentInput');
+const commentAnon        = document.getElementById('commentAnon');
+const commentSend        = document.getElementById('commentSend');
+const commentsClose      = document.getElementById('commentsClose');
 
-const uploadModal    = document.getElementById('uploadModal');
-const uploadClose    = document.getElementById('uploadClose');
-const uploadPostBtn  = document.getElementById('uploadPostBtn');
-const uploadChange   = document.getElementById('uploadChange');
-const uploadVideo    = document.getElementById('uploadPreviewVideo');
-const uploadCaption  = document.getElementById('uploadCaption');
+const uploadModal        = document.getElementById('uploadModal');
+const uploadClose        = document.getElementById('uploadClose');
+const uploadPostBtn      = document.getElementById('uploadPostBtn');
+const uploadChange       = document.getElementById('uploadChange');
+const uploadVideo        = document.getElementById('uploadPreviewVideo');
+const uploadCaption      = document.getElementById('uploadCaption');
 const uploadHashtagInput = document.getElementById('uploadHashtagInput');
 const uploadHashtagChips = document.getElementById('uploadHashtagChips');
 const uploadTagInput     = document.getElementById('uploadTagInput');
 const uploadTagChips     = document.getElementById('uploadTagChips');
 const uploadTagResults   = document.getElementById('uploadTagResults');
-const vfSearchInput  = document.getElementById('vfSearchInput');
-const vfSearchClear  = document.getElementById('vfSearchClear');
-const vfTrendingPills = document.getElementById('vfTrendingPills');
-const vfMute        = document.getElementById('vfMute');
-const vfMuteIconOff = document.getElementById('vfMuteIconOff');
-const vfMuteIconOn  = document.getElementById('vfMuteIconOn');
-const uploadStage = document.getElementById('uploadStage');
-const uploadChoose = document.getElementById('uploadChoose');
-const likersModal = document.getElementById('likersModal');
-const likersList  = document.getElementById('likersList');
-const likersTitle = document.getElementById('likersTitle');
-const likersClose = document.getElementById('likersClose');
+const vfSearchInput      = document.getElementById('vfSearchInput');
+const vfSearchClear      = document.getElementById('vfSearchClear');
+const vfTrendingPills    = document.getElementById('vfTrendingPills');
+const vfMute             = document.getElementById('vfMute');
+const vfMuteIconOff      = document.getElementById('vfMuteIconOff');
+const vfMuteIconOn       = document.getElementById('vfMuteIconOn');
+const uploadStage        = document.getElementById('uploadStage');
+const uploadChoose       = document.getElementById('uploadChoose');
+const likersModal        = document.getElementById('likersModal');
+const likersList         = document.getElementById('likersList');
+const likersTitle        = document.getElementById('likersTitle');
+const likersClose        = document.getElementById('likersClose');
 
 // ─── State ───
-let currentVideoId = null;
-let viewedSet      = new Set();
-let feedObserver   = null;
+let currentVideoId   = null;
+let viewedSet        = new Set();
+let feedObserver     = null;
+let downloadingIds   = new Set();
 
-let searchQuery    = '';
-let searchDebounce = null;
+let searchQuery      = '';
+let searchDebounce   = null;
 
-let pendingFile     = null;
-let pendingUrl      = null;
-let uploadHashtags  = [];
-let uploadTags      = [];   // [{id, name, avatar}]
-let uploadInFlight  = false;
-let tagSearchTimer  = null;
+let pendingFile      = null;
+let pendingUrl       = null;
+let uploadHashtags   = [];
+let uploadTags       = [];   // [{id, name, avatar}]
+let uploadInFlight   = false;
+let tagSearchTimer   = null;
 
 let isMuted = (localStorage.getItem('vfMuted') !== '0');  // default muted
 
@@ -115,7 +117,7 @@ async function loadTrendingPills() {
     const pills = await res.json();
     if (!Array.isArray(pills) || !pills.length) return;
     vfTrendingPills.innerHTML = pills.map((p) =>
-      L + 'button class="vf-pill" data-tag="' + escHtml(p.tag) + '"' + G
+      L + 'button type="button" class="vf-pill" data-tag="' + escHtml(p.tag) + '"' + G
         + '#' + escHtml(p.tag)
         + L + 'span class="pill-count"' + G + p.count + L + '/span' + G
       + L + '/button' + G
@@ -214,21 +216,12 @@ function closeLikers() {
   document.body.style.overflow = '';
 }
 
-if (likersClose) {
-  likersClose.addEventListener('click', closeLikers);
-}
-
+if (likersClose) likersClose.addEventListener('click', closeLikers);
 if (likersModal) {
   likersModal.addEventListener('click', (e) => {
     if (e.target === likersModal) closeLikers();
   });
 }
-
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && likersModal && likersModal.classList.contains('open')) {
-    closeLikers();
-  }
-});
 
 // ═══════════════════════════════════════════════════════
 // LOAD FEED
@@ -266,7 +259,7 @@ function renderFeed(videos) {
           + L + 'div class="icon"' + G + '🎬' + L + '/div' + G
           + L + 'h2' + G + 'No videos yet' + L + '/h2' + G
           + L + 'p' + G + 'Be the first to post a video on campus!' + L + '/p' + G
-          + L + 'button class="vf-empty-btn" onclick="window.openVideoUpload()"' + G + 'Upload a video' + L + '/button' + G
+          + L + 'button type="button" class="vf-empty-btn" onclick="window.openVideoUpload()"' + G + 'Upload a video' + L + '/button' + G
         + L + '/div' + G;
     }
     return;
@@ -340,14 +333,14 @@ function videoCardHtml(v) {
 
     + L + 'div class="video-actions"' + G
 
-      + L + 'button class="v-act act-like ' + likedClass + '" data-action="like"' + G
+      + L + 'button type="button" class="v-act act-like ' + likedClass + '" data-action="like"' + G
         + L + 'svg viewBox="0 0 24 24" fill="' + (v.liked ? 'currentColor' : 'none') + '" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"' + G
           + L + 'path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78Z"/' + G
         + L + '/svg' + G
         + L + 'span class="count like-count"' + G + fmtCount(v.likes) + L + '/span' + G
       + L + '/button' + G
 
-      + L + 'button class="v-act act-repost ' + repostedClass + '" data-action="repost"' + G
+      + L + 'button type="button" class="v-act act-repost ' + repostedClass + '" data-action="repost"' + G
         + L + 'svg viewBox="0 0 24 24" fill="' + repostFill + '" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"' + G
           + L + 'path d="m17 2 4 4-4 4"/' + G
           + L + 'path d="M3 11v-1a4 4 0 0 1 4-4h14"/' + G
@@ -357,28 +350,37 @@ function videoCardHtml(v) {
         + L + 'span class="count repost-count"' + G + fmtCount(v.reposts) + L + '/span' + G
       + L + '/button' + G
 
-      + L + 'button class="v-act" data-action="comment"' + G
+      + L + 'button type="button" class="v-act" data-action="comment"' + G
         + L + 'svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"' + G
           + L + 'path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/' + G
         + L + '/svg' + G
         + L + 'span class="count comment-count"' + G + fmtCount(v.comments) + L + '/span' + G
       + L + '/button' + G
 
-      + L + 'button class="v-act act-save ' + savedClass + '" data-action="save"' + G
+      + L + 'button type="button" class="v-act act-save ' + savedClass + '" data-action="save"' + G
         + L + 'svg viewBox="0 0 24 24" fill="' + (v.saved ? 'currentColor' : 'none') + '" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"' + G
           + L + 'path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/' + G
         + L + '/svg' + G
         + L + 'span class="count save-count"' + G + fmtCount(v.saves) + L + '/span' + G
       + L + '/button' + G
 
-      + L + 'button class="v-act" data-action="share"' + G
+      + L + 'button type="button" class="v-act act-download" data-action="download" title="Save video with watermark & outro"' + G
+        + L + 'svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"' + G
+          + L + 'path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/' + G
+          + L + 'polyline points="7 10 12 15 17 10"/' + G
+          + L + 'line x1="12" y1="15" x2="12" y2="3"/' + G
+        + L + '/svg' + G
+        + L + 'span class="count download-label"' + G + 'Save' + L + '/span' + G
+      + L + '/button' + G
+
+      + L + 'button type="button" class="v-act" data-action="share"' + G
         + L + 'svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"' + G
           + L + 'path d="m22 2-7 20-4-9-9-4Z"/' + G
           + L + 'path d="M22 2 11 13"/' + G
         + L + '/svg' + G
       + L + '/button' + G
 
-      + L + 'button class="v-act" data-action="report"' + G
+      + L + 'button type="button" class="v-act" data-action="report"' + G
         + L + 'svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"' + G
           + L + 'path d="M4 22V4a2 2 0 0 1 2-2h11l-2 5 2 5H6"/' + G
         + L + '/svg' + G
@@ -403,7 +405,7 @@ function attachObservers() {
       if (entry.isIntersecting) {
         vid.muted = isMuted;
         vid.play().catch(() => { vid.muted = true; vid.play().catch(() => {}); });
-        registerView(card, vid);
+        registerView(card);
       } else {
         vid.pause();
       }
@@ -413,7 +415,7 @@ function attachObservers() {
   feedEl.querySelectorAll('video').forEach((v) => feedObserver.observe(v));
 }
 
-function registerView(card, videoEl) {
+function registerView(card) {
   const id = card.dataset.id;
   if (!id || viewedSet.has(id)) return;
   viewedSet.add(id);
@@ -422,7 +424,7 @@ function registerView(card, videoEl) {
     const cur = parseInt(vc.textContent.replace(/[KM]/g, ''), 10) || 0;
     vc.textContent = fmtCount(cur + 1);
   }
-  fetch('/api/videos/' + id + '/view', {
+  fetch('/api/videos/' + encodeURIComponent(id) + '/view', {
     method: 'POST', credentials: 'same-origin',
   }).catch(() => {});
 }
@@ -452,6 +454,65 @@ if (feedEl) {
 }
 
 // ═══════════════════════════════════════════════════════
+// DOWNLOAD VIDEO (WATERMARK + OUTRO)
+// ═══════════════════════════════════════════════════════
+async function downloadVideoWithBranding(videoId, btn) {
+  if (!videoId || downloadingIds.has(videoId)) return;
+  downloadingIds.add(videoId);
+
+  const labelEl = btn ? btn.querySelector('.download-label') : null;
+  const origLabel = labelEl ? labelEl.textContent : 'Save';
+  if (btn) btn.disabled = true;
+  if (labelEl) labelEl.textContent = 'Prep…';
+
+  try {
+    const res = await fetch('/api/videos/' + encodeURIComponent(videoId) + '/download', {
+      credentials: 'same-origin',
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.error || 'Download failed (' + res.status + ')');
+    }
+
+    const data = await res.json();
+    const downloadUrl = data && data.url;
+    const filename = (data && data.filename) || ('kamupus_kips_' + videoId + '.mp4');
+    if (!downloadUrl) throw new Error('Missing download URL');
+
+    // Fetch blob when possible so filename & gallery save behave reliably
+    try {
+      const fileRes = await fetch(downloadUrl, { credentials: 'same-origin' });
+      if (!fileRes.ok) throw new Error('Stream error');
+      const blob = await fileRes.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+    } catch (_) {
+      // Fallback for cross-origin / direct attachment URLs
+      const a = document.createElement('a');
+      a.href = downloadUrl;
+      a.download = filename;
+      a.target = '_blank';
+      a.rel = 'noopener';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+  } catch (err) {
+    alert('Could not save video: ' + err.message);
+  } finally {
+    downloadingIds.delete(videoId);
+    if (btn) btn.disabled = false;
+    if (labelEl) labelEl.textContent = origLabel;
+  }
+}
+
+// ═══════════════════════════════════════════════════════
 // ACTION DISPATCH
 // ═══════════════════════════════════════════════════════
 if (feedEl) {
@@ -463,8 +524,7 @@ if (feedEl) {
     const id = card.dataset.id;
     const action = btn.dataset.action;
 
-      if (action === 'like') {
-      // If the user tapped the count (not the heart), open likers sheet
+    if (action === 'like') {
       if (e.target.closest('.like-count')) {
         openLikers(Number(id));
         return;
@@ -472,15 +532,17 @@ if (feedEl) {
 
       const countEl = btn.querySelector('.like-count');
       const was = btn.classList.contains('liked');
-      // ... rest unchanged
       const cur = parseInt(countEl.textContent.replace(/[KM]/g, ''), 10) || 0;
       btn.classList.toggle('liked', !was);
       btn.querySelector('svg').setAttribute('fill', !was ? 'currentColor' : 'none');
       countEl.textContent = fmtCount(was ? Math.max(0, cur - 1) : cur + 1);
       try {
-        const r = await fetch('/api/videos/' + id + '/like', { method: 'POST', credentials: 'same-origin' });
+        const r = await fetch('/api/videos/' + encodeURIComponent(id) + '/like', {
+          method: 'POST', credentials: 'same-origin',
+        });
+        if (!r.ok) throw new Error();
         const d = await r.json();
-        btn.classList.toggle('liked', d.liked);
+        btn.classList.toggle('liked', Boolean(d.liked));
         btn.querySelector('svg').setAttribute('fill', d.liked ? 'currentColor' : 'none');
         countEl.textContent = fmtCount(d.likes);
       } catch (_) {
@@ -497,9 +559,12 @@ if (feedEl) {
       btn.querySelector('svg').setAttribute('fill', !was ? 'currentColor' : 'none');
       c.textContent = fmtCount(was ? Math.max(0, cur - 1) : cur + 1);
       try {
-        const r = await fetch('/api/videos/' + id + '/repost', { method: 'POST', credentials: 'same-origin' });
+        const r = await fetch('/api/videos/' + encodeURIComponent(id) + '/repost', {
+          method: 'POST', credentials: 'same-origin',
+        });
+        if (!r.ok) throw new Error();
         const d = await r.json();
-        btn.classList.toggle('reposted', d.reposted);
+        btn.classList.toggle('reposted', Boolean(d.reposted));
         btn.querySelector('svg').setAttribute('fill', d.reposted ? 'currentColor' : 'none');
         c.textContent = fmtCount(d.reposts);
       } catch (_) {
@@ -516,9 +581,12 @@ if (feedEl) {
       btn.querySelector('svg').setAttribute('fill', !was ? 'currentColor' : 'none');
       c.textContent = fmtCount(was ? Math.max(0, cur - 1) : cur + 1);
       try {
-        const r = await fetch('/api/videos/' + id + '/save', { method: 'POST', credentials: 'same-origin' });
+        const r = await fetch('/api/videos/' + encodeURIComponent(id) + '/save', {
+          method: 'POST', credentials: 'same-origin',
+        });
+        if (!r.ok) throw new Error();
         const d = await r.json();
-        btn.classList.toggle('saved', d.saved);
+        btn.classList.toggle('saved', Boolean(d.saved));
         btn.querySelector('svg').setAttribute('fill', d.saved ? 'currentColor' : 'none');
         c.textContent = fmtCount(d.saves);
       } catch (_) {
@@ -526,6 +594,9 @@ if (feedEl) {
         btn.querySelector('svg').setAttribute('fill', was ? 'currentColor' : 'none');
         c.textContent = fmtCount(cur);
       }
+
+    } else if (action === 'download') {
+      await downloadVideoWithBranding(id, btn);
 
     } else if (action === 'comment') {
       openComments(id);
@@ -540,7 +611,7 @@ if (feedEl) {
       const reason = prompt('Why are you reporting this video?');
       if (!reason) return;
       try {
-        const r = await fetch('/api/videos/' + id + '/report', {
+        const r = await fetch('/api/videos/' + encodeURIComponent(id) + '/report', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'same-origin',
@@ -556,6 +627,13 @@ if (feedEl) {
 // ═══════════════════════════════════════════════════════
 // COMMENTS
 // ═══════════════════════════════════════════════════════
+function closeCommentsModal() {
+  if (!commentsModal) return;
+  commentsModal.classList.remove('open');
+  document.body.style.overflow = '';
+  currentVideoId = null;
+}
+
 async function openComments(videoId) {
   if (!commentsModal || !commentsList) return;
   currentVideoId = videoId;
@@ -563,6 +641,7 @@ async function openComments(videoId) {
   document.body.style.overflow = 'hidden';
   commentsList.innerHTML = L + 'div class="empty"' + G + 'Loading…' + L + '/div' + G;
   if (commentInput) commentInput.value = '';
+  if (commentAnon) commentAnon.classList.remove('on');
   await loadComments(videoId);
   setTimeout(() => { if (commentInput) commentInput.focus(); }, 250);
 }
@@ -570,7 +649,9 @@ async function openComments(videoId) {
 async function loadComments(videoId) {
   if (!commentsList) return;
   try {
-    const r = await fetch('/api/videos/' + videoId + '/comments', { credentials: 'same-origin' });
+    const r = await fetch('/api/videos/' + encodeURIComponent(videoId) + '/comments', {
+      credentials: 'same-origin',
+    });
     if (!r.ok) throw new Error();
     const tree = await r.json();
     if (!Array.isArray(tree) || !tree.length) {
@@ -600,7 +681,7 @@ function renderComment(c, isReply) {
     : '';
 
   const replyToggle = hasReplies
-    ? L + 'button class="comment-replies-toggle" data-toggle-replies="' + c.id + '"' + G
+    ? L + 'button type="button" class="comment-replies-toggle" data-toggle-replies="' + c.id + '"' + G
         + L + 'svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"' + G
           + L + 'polyline points="6 9 12 15 18 9"/' + G
         + L + '/svg' + G
@@ -609,12 +690,12 @@ function renderComment(c, isReply) {
     : '';
 
   const replyBtn = isReply ? ''
-    : L + 'button class="comment-reply-btn" data-reply-to="' + c.id + '"' + G + 'Reply' + L + '/button' + G;
+    : L + 'button type="button" class="comment-reply-btn" data-reply-to="' + c.id + '"' + G + 'Reply' + L + '/button' + G;
 
   const replyForm = isReply ? ''
     : L + 'div class="comment-reply-form" id="reply-form-' + c.id + '"' + G
         + L + 'textarea placeholder="Reply to @' + escHtml(c.author) + '…" rows="1" data-reply-input="' + c.id + '"' + G + L + '/textarea' + G
-        + L + 'button class="reply-send" data-reply-send="' + c.id + '" aria-label="Send reply"' + G
+        + L + 'button type="button" class="reply-send" data-reply-send="' + c.id + '" aria-label="Send reply"' + G
           + L + 'svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"' + G
             + L + 'line x1="22" y1="2" x2="11" y2="13"/' + G
             + L + 'polygon points="22 2 15 22 11 13 2 9 22 2"/' + G
@@ -639,7 +720,6 @@ function renderComment(c, isReply) {
 }
 
 function bindReplyEvents() {
-  // Expand / collapse replies
   commentsList.querySelectorAll('[data-toggle-replies]').forEach((b) => {
     b.addEventListener('click', () => {
       const id = b.dataset.toggleReplies;
@@ -653,7 +733,6 @@ function bindReplyEvents() {
     });
   });
 
-  // Show reply form under a comment
   commentsList.querySelectorAll('[data-reply-to]').forEach((b) => {
     b.addEventListener('click', () => {
       const id = b.dataset.replyTo;
@@ -670,7 +749,6 @@ function bindReplyEvents() {
     });
   });
 
-  // Send a reply
   commentsList.querySelectorAll('[data-reply-send]').forEach((b) => {
     b.addEventListener('click', async () => {
       const id = b.dataset.replySend;
@@ -681,21 +759,20 @@ function bindReplyEvents() {
 
       b.disabled = true;
       try {
-        const r = await fetch('/api/videos/' + currentVideoId + '/comments', {
+        const r = await fetch('/api/videos/' + encodeURIComponent(currentVideoId) + '/comments', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'same-origin',
           body: JSON.stringify({
             content,
             parent_id: Number(id),
-            anonymous: commentAnon && commentAnon.classList.contains('on'),
+            anonymous: Boolean(commentAnon && commentAnon.classList.contains('on')),
           }),
         });
         if (!r.ok) throw new Error();
 
         await loadComments(currentVideoId);
 
-        // Auto-open the thread we just replied to
         const box = document.getElementById('replies-' + id);
         if (box) {
           box.classList.add('open');
@@ -703,7 +780,6 @@ function bindReplyEvents() {
           if (toggle) toggle.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg>Hide replies';
         }
 
-        // Bump comment count on the video card
         const card = document.querySelector('.video-card[data-id="' + currentVideoId + '"]');
         if (card) {
           const el = card.querySelector('.comment-count');
@@ -721,12 +797,14 @@ function bindReplyEvents() {
   });
 }
 
-if (commentsClose) {
-  commentsClose.addEventListener('click', () => {
-    commentsModal.classList.remove('open');
-    document.body.style.overflow = '';
-    currentVideoId = null;
+if (commentAnon) {
+  commentAnon.addEventListener('click', () => {
+    commentAnon.classList.toggle('on');
   });
+}
+
+if (commentsClose) {
+  commentsClose.addEventListener('click', closeCommentsModal);
 }
 
 if (commentSend) {
@@ -736,14 +814,18 @@ if (commentSend) {
     if (!content) return;
     commentSend.disabled = true;
     try {
-      const r = await fetch('/api/videos/' + currentVideoId + '/comments', {
+      const r = await fetch('/api/videos/' + encodeURIComponent(currentVideoId) + '/comments', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
-        body: JSON.stringify({ content }),
+        body: JSON.stringify({
+          content,
+          anonymous: Boolean(commentAnon && commentAnon.classList.contains('on')),
+        }),
       });
       if (!r.ok) throw new Error();
       commentInput.value = '';
+      if (commentAnon) commentAnon.classList.remove('on');
       await loadComments(currentVideoId);
       const card = document.querySelector('.video-card[data-id="' + currentVideoId + '"]');
       if (card) {
@@ -760,43 +842,35 @@ if (commentSend) {
 
 if (commentInput) {
   commentInput.addEventListener('keypress', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); commentSend && commentSend.click(); }
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      commentSend && commentSend.click();
+    }
   });
 }
 
-// ── Comments panel: backdrop tap + Escape to close ──
-(function () {
-  if (!commentsModal) return;
-
+if (commentsModal) {
   commentsModal.addEventListener('click', (e) => {
-    if (e.target === commentsModal) {
-      commentsModal.classList.remove('open');
-      document.body.style.overflow = '';
-      currentVideoId = null;
-    }
+    if (e.target === commentsModal) closeCommentsModal();
   });
+}
 
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && commentsModal.classList.contains('open')) {
-      commentsModal.classList.remove('open');
-      document.body.style.overflow = '';
-      currentVideoId = null;
-    }
-  });
-})();
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (likersModal && likersModal.classList.contains('open')) closeLikers();
+  else if (commentsModal && commentsModal.classList.contains('open')) closeCommentsModal();
+});
 
 // ═══════════════════════════════════════════════════════
 // UPLOAD COMPOSER
 // ═══════════════════════════════════════════════════════
 window.openVideoUpload = function () {
-  if (uploadInFlight) return;
+  if (uploadInFlight || !uploadModal) return;
 
-  // 1. Open composer FIRST with empty state
   resetComposer();
   uploadModal.classList.add('open');
   document.body.style.overflow = 'hidden';
 
-  // 2. Auto-trigger file picker on top of the sheet
   setTimeout(() => pickVideoFile(), 220);
 };
 
@@ -806,19 +880,24 @@ function resetComposer() {
     URL.revokeObjectURL(pendingUrl);
     pendingUrl = null;
   }
-  uploadVideo.removeAttribute('src');
-  uploadVideo.load();
+  if (uploadVideo) {
+    uploadVideo.pause();
+    uploadVideo.removeAttribute('src');
+    uploadVideo.load();
+  }
 
   if (uploadStage) uploadStage.classList.remove('has-video');
   if (uploadChange) uploadChange.style.display = 'none';
 
-  uploadPostBtn.textContent = 'Post';
-  uploadPostBtn.disabled = true;
+  if (uploadPostBtn) {
+    uploadPostBtn.textContent = 'Post';
+    uploadPostBtn.disabled = true;
+  }
 
-  uploadCaption.value = '';
-  uploadHashtagInput.value = '';
-  uploadTagInput.value = '';
-  uploadTagResults.innerHTML = '';
+  if (uploadCaption) uploadCaption.value = '';
+  if (uploadHashtagInput) uploadHashtagInput.value = '';
+  if (uploadTagInput) uploadTagInput.value = '';
+  if (uploadTagResults) uploadTagResults.innerHTML = '';
   uploadHashtags = [];
   uploadTags = [];
   renderHashtagChips();
@@ -848,24 +927,24 @@ function pickVideoFile() {
     pendingFile = file;
     pendingUrl = URL.createObjectURL(file);
 
-    uploadVideo.src = pendingUrl;
-    uploadVideo.load();
+    if (uploadVideo) {
+      uploadVideo.src = pendingUrl;
+      uploadVideo.load();
+    }
 
-    // Show video, hide empty state
     if (uploadStage) uploadStage.classList.add('has-video');
     if (uploadChange) uploadChange.style.display = 'inline-block';
 
-    uploadPostBtn.disabled = false;
+    if (uploadPostBtn) uploadPostBtn.disabled = false;
   };
   input.click();
 }
 
-// Choose / Change buttons
 if (uploadChoose) uploadChoose.addEventListener('click', pickVideoFile);
 if (uploadChange) uploadChange.addEventListener('click', pickVideoFile);
 
-// Close
 function closeUploadSheet() {
+  if (!uploadModal) return;
   uploadModal.classList.remove('open');
   document.body.style.overflow = '';
   if (pendingUrl) {
@@ -873,8 +952,11 @@ function closeUploadSheet() {
     pendingUrl = null;
   }
   pendingFile = null;
-  uploadVideo.removeAttribute('src');
-  uploadVideo.load();
+  if (uploadVideo) {
+    uploadVideo.pause();
+    uploadVideo.removeAttribute('src');
+    uploadVideo.load();
+  }
 }
 
 if (uploadClose) {
@@ -893,7 +975,7 @@ function renderHashtagChips() {
   uploadHashtagChips.innerHTML = uploadHashtags.map((h, i) =>
     L + 'span class="upload-chip hashtag-chip"' + G
       + escHtml(h)
-      + L + 'button class="chip-x" data-hash-idx="' + i + '"' + G + '✕' + L + '/button' + G
+      + L + 'button type="button" class="chip-x" data-hash-idx="' + i + '"' + G + '✕' + L + '/button' + G
     + L + '/span' + G
   ).join('');
   uploadHashtagChips.querySelectorAll('[data-hash-idx]').forEach((b) => {
@@ -908,15 +990,17 @@ if (uploadHashtagInput) {
   uploadHashtagInput.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' && e.key !== ',') return;
     e.preventDefault();
-    let raw = uploadHashtagInput.value.trim().replace(/^#+/, '');
+    const raw = uploadHashtagInput.value.trim().replace(/^#+/, '');
     if (!raw) return;
     const clean = '#' + raw.replace(/[^A-Za-z0-9_]/g, '');
     if (clean.length < 2) return;
     if (uploadHashtags.some((h) => h.toLowerCase() === clean.toLowerCase())) {
-      uploadHashtagInput.value = ''; return;
+      uploadHashtagInput.value = '';
+      return;
     }
     if (uploadHashtags.length >= 10) {
-      alert('Maximum 10 hashtags'); return;
+      alert('Maximum 10 hashtags');
+      return;
     }
     uploadHashtags.push(clean);
     uploadHashtagInput.value = '';
@@ -930,7 +1014,7 @@ function renderTagChips() {
   uploadTagChips.innerHTML = uploadTags.map((t, i) =>
     L + 'span class="upload-chip tag-chip"' + G
       + escHtml(t.name)
-      + L + 'button class="chip-x" data-tag-idx="' + i + '"' + G + '✕' + L + '/button' + G
+      + L + 'button type="button" class="chip-x" data-tag-idx="' + i + '"' + G + '✕' + L + '/button' + G
     + L + '/span' + G
   ).join('');
   uploadTagChips.querySelectorAll('[data-tag-idx]').forEach((b) => {
@@ -946,7 +1030,7 @@ if (uploadTagInput) {
     clearTimeout(tagSearchTimer);
     const q = uploadTagInput.value.trim();
     if (q.length < 2) {
-      uploadTagResults.innerHTML = '';
+      if (uploadTagResults) uploadTagResults.innerHTML = '';
       return;
     }
     tagSearchTimer = setTimeout(() => searchTagUsers(q), 300);
@@ -954,6 +1038,7 @@ if (uploadTagInput) {
 }
 
 async function searchTagUsers(q) {
+  if (!uploadTagResults) return;
   try {
     const r = await fetch('/api/users/search?q=' + encodeURIComponent(q), { credentials: 'same-origin' });
     if (!r.ok) return;
@@ -992,7 +1077,7 @@ if (uploadPostBtn) {
 
     const fd = new FormData();
     fd.append('video', pendingFile);
-    fd.append('caption', uploadCaption.value.trim());
+    fd.append('caption', uploadCaption ? uploadCaption.value.trim() : '');
     fd.append('hashtags', uploadHashtags.join(','));
     fd.append('tagged_user_ids', uploadTags.map((t) => t.id).join(','));
     fd.append('draft', 'false');
@@ -1048,7 +1133,7 @@ function uploadWithProgress(formData, onProgress) {
   const params = new URLSearchParams(window.location.search);
   if (params.get('compose') === '1') {
     history.replaceState(null, '', window.location.pathname);
-    setTimeout(() => window.openVideoUpload(), 400);
+    setTimeout(() => window.openVideoUpload(), 350);
   }
 })();
 

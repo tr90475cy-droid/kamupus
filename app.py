@@ -2087,6 +2087,67 @@ def api_video_save(vid):
     db.session.commit()
     return jsonify({'saved': saved, 'saves': v.saves_count})
 
+@app.route('/api/videos/<int:vid>/download')
+@login_required_browse
+def api_video_download(vid):
+    v = VideoPost.query.get_or_404(vid)
+    if v.is_hidden or v.is_draft:
+        abort(404)
+
+    creator = _user_display_name(v.author) if v.author else 'student'
+    safe_creator = ''.join(
+        c for c in creator if c.isalnum() or c in ('_', '-', ' ')
+    ).strip()[:24] or 'student'
+
+    if not v.cloudinary_id or not os.environ.get('CLOUDINARY_CLOUD_NAME'):
+        return jsonify({
+            'url': v.video_url,
+            'filename': f'kamupus_kips_{vid}.mp4',
+        })
+
+    raw_watermark = os.environ.get('CLOUDINARY_WATERMARK_ID', 'kamupus_watermark').strip()
+    watermark_id = raw_watermark.lstrip('/')
+
+    transformations = [
+        # 1. Normalize video to 720x1280
+        {'width': 720, 'height': 1280, 'crop': 'fill'},
+        # 2. Corner watermark emblem
+        {
+            'overlay': watermark_id,
+            'width': 72,
+            'opacity': 85,
+            'gravity': 'north_west',
+            'x': 20,
+            'y': 80,
+        },
+        # 3. KAMUPUS + creator text placed to the right of the emblem
+        {
+            'overlay': {
+                'font_family': 'Arial',
+                'font_size': 18,
+                'font_weight': 'bold',
+                'text': f'KAMUPUS · @{safe_creator}',
+            },
+            'color': '#FFFFFF',
+            'opacity': 90,
+            'gravity': 'north_west',
+            'x': 100,
+            'y': 98,
+        },
+        # 4. Trigger file download
+        {'flags': f'attachment:kamupus_kips_{vid}'},
+    ]
+
+    download_url = cloudinary.CloudinaryVideo(v.cloudinary_id).build_url(
+        resource_type='video',
+        format='mp4',
+        transformation=transformations,
+    )
+
+    return jsonify({
+        'url': download_url,
+        'filename': f'kamupus_kips_{vid}.mp4',
+    })
 
 @app.route('/api/videos/<int:vid>/repost', methods=['POST'])
 @verified_required
